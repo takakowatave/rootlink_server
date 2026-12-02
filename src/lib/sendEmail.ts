@@ -6,9 +6,10 @@ type SendEmailArgs = {
   subject: string;
   html: string;
   from?: string;
+  replyTo?: string;
 };
 
-export async function sendEmail({ to, subject, html, from }: SendEmailArgs) {
+export async function sendEmail({ to, subject, html, from, replyTo }: SendEmailArgs) {
   const apiKey = process.env.RESEND_API_KEY;
   if (!apiKey) {
     console.warn("[sendEmail] RESEND_API_KEY missing, skipping send");
@@ -26,6 +27,7 @@ export async function sendEmail({ to, subject, html, from }: SendEmailArgs) {
       to,
       subject,
       html,
+      ...(replyTo ? { reply_to: replyTo } : {}),
     }),
   });
 
@@ -140,4 +142,79 @@ export function renderAccountDeletedEmail(email: string) {
 </html>
     `.trim(),
   };
+}
+
+
+/* =========================
+ * 報告者向けメール（CSワークフロー）
+ * ========================= */
+type ReporterEmailBase = {
+  kind: "word" | "phrase" | "deck_request"
+  content: string
+  reason: string
+}
+
+function reporterLayout(title: string, bodyHtml: string) {
+  return `
+<!doctype html>
+<html>
+  <body style="font-family: -apple-system, BlinkMacSystemFont, 'Helvetica Neue', sans-serif; color: #111; line-height: 1.7;">
+    <div style="max-width: 480px; margin: 0 auto; padding: 32px 24px;">
+      <h2 style="font-size: 18px; margin: 0 0 16px;">${title}</h2>
+      ${bodyHtml}
+      <p style="font-size: 13px; color: #666; margin: 24px 0 0;">このメールに返信していただくと運営に届きます。</p>
+      <hr style="border: none; border-top: 1px solid #eee; margin: 32px 0 16px;">
+      <p style="font-size: 12px; color: #999; margin: 0;">
+        RootLink — <a href="https://www.rootlink.app" style="color: #00AD82; text-decoration: none;">https://www.rootlink.app</a>
+      </p>
+    </div>
+  </body>
+</html>
+  `.trim()
+}
+
+function targetLabel(a: ReporterEmailBase) {
+  if (a.kind === "deck_request") return `教材リクエスト（${escapeHtml(a.content)}）`
+  return `「${escapeHtml(a.content)}」についてのご報告（${escapeHtml(a.reason)}）`
+}
+
+/** 受付メール: 報告を受けた直後に送る */
+export function renderReportAckEmail(a: ReporterEmailBase) {
+  const isRequest = a.kind === "deck_request"
+  return {
+    subject: isRequest ? "【RootLink】リクエストありがとうございます" : "【RootLink】ご報告ありがとうございます",
+    html: reporterLayout(
+      isRequest ? "リクエストを受け付けました" : "ご報告を受け付けました",
+      `<p style="font-size: 14px; margin: 0;">${targetLabel(a)}を受け付けました。<br>内容を確認して対応します。対応が終わりましたら改めてお知らせします。</p>`,
+    ),
+  }
+}
+
+/** 完了メール: status=resolved */
+export function renderReportResolvedEmail(a: ReporterEmailBase & { fixSummary?: string | null }) {
+  const isRequest = a.kind === "deck_request"
+  const summary = a.fixSummary
+    ? `<p style="font-size: 14px; margin: 12px 0 0; padding: 12px; background: #f6f6f6; border-radius: 8px; white-space: pre-wrap;">${escapeHtml(a.fixSummary)}</p>`
+    : ""
+  return {
+    subject: isRequest ? "【RootLink】リクエストいただいた教材について" : "【RootLink】ご報告いただいた内容を修正しました",
+    html: reporterLayout(
+      isRequest ? "リクエストに対応しました" : "修正しました",
+      `<p style="font-size: 14px; margin: 0;">${targetLabel(a)}に対応しました。</p>${summary}<p style="font-size: 14px; margin: 16px 0 0;">ご協力ありがとうございました。</p>`,
+    ),
+  }
+}
+
+/** 見送りメール: status=dismissed */
+export function renderReportDismissedEmail(a: ReporterEmailBase & { replyNote?: string | null }) {
+  const note = a.replyNote
+    ? `<p style="font-size: 14px; margin: 12px 0 0; padding: 12px; background: #f6f6f6; border-radius: 8px; white-space: pre-wrap;">${escapeHtml(a.replyNote)}</p>`
+    : ""
+  return {
+    subject: "【RootLink】ご報告への対応について",
+    html: reporterLayout(
+      "ご報告を確認しました",
+      `<p style="font-size: 14px; margin: 0;">${targetLabel(a)}を確認しましたが、今回は修正を見送りました。</p>${note}<p style="font-size: 14px; margin: 16px 0 0;">ご報告ありがとうございました。</p>`,
+    ),
+  }
 }

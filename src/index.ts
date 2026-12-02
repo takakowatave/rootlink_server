@@ -31,7 +31,13 @@ import {
   isPremiumUser,
 } from "./lib/dailyNewWordQuota.js";
 import { updateDictionaryCachePayload } from "./lib/dictionaryCache.js";
-import { sendEmail, renderReportEmail } from "./lib/sendEmail.js";
+import {
+  sendEmail,
+  renderReportEmail,
+  renderReportAckEmail,
+  renderReportResolvedEmail,
+  renderReportDismissedEmail,
+} from "./lib/sendEmail.js";
 
 const app = new Hono();
 
@@ -652,8 +658,8 @@ app.post("/audio/phrase/headword", async (c) => {
  * ========================= */
 /**
  * ユーザーからの「この単語/フレーズの内容が変」報告を受けて、Resend 経由で
- * kiko の受信箱にメール転送する。DB には保存しない (件数が増えるまでは
- * メール受信箱で十分)。
+ * kiko の受信箱にメール転送する。あわせて content_reports に保存し、
+ * 報告者に受付メールを送る（CSワークフロー。対応後の完了メールは 5d）。
  *
  * - 認証必須。Bearer token 無し / Supabase user 引けなかった時点で 401。
  *   匿名投稿を認めるとメール爆撃の材料になるため。
@@ -714,6 +720,32 @@ app.post("/report", rateLimit, async (c) => {
     reportDedupe.set(dedupeKey, now + REPORT_DEDUPE_MS)
 
     const to = process.env.REPORT_EMAIL_TO ?? "kikotkk@gmail.com"
+
+    // CSワークフロー: 報告を DB に残す（失敗しても転送メールは送る）
+    const { data: inserted, error: insertError } = await supabase
+      .from("content_reports")
+      .insert({
+        user_id: userId,
+        reporter_email: reporterEmail,
+        kind,
+        content,
+        reason,
+        message: message || null,
+        page_url: pageUrl || null,
+      })
+      .select("id")
+      .single()
+    if (insertError) console.error("[report] insert failed:", insertError)
+
+    // 報告者への受付メール
+    if (reporterEmail) {
+      const ack = renderReportAckEmail({ kind, content, reason })
+      const ackResult = await sendEmail({ to: reporterEmail, subject: ack.subject, html: ack.html, replyTo: to })
+      if (ackResult.ok && inserted?.id) {
+        await supabase.from("content_reports").update({ ack_sent_at: new Date().toISOString() }).eq("id", inserted.id)
+      }
+    }
+
     const email = renderReportEmail({
       kind,
       content,
@@ -730,6 +762,52 @@ app.post("/report", rateLimit, async (c) => {
     return c.json({ ok: true })
   } catch (error) {
     console.error("REPORT HANDLER FAILED:", error)
+    return c.json({ ok: false, reason: "INTERNAL_ERROR" }, 500)
+  }
+})
+
+/* =========================
+ * 5d. Report notifications (CSワークフロー)
+ * ========================= */
+/**
+ * content_reports のうち status が resolved / dismissed で未通知のものに
+ * 完了・見送りメールを送る。DB トリガー（pg_net）と起動時に呼ばれる。
+ * 認証なし: 送るのは DB 上で送信待ちになっているものだけで、行の状態は
+ * service_role しか変えられないため、外から叩かれても余計な送信は起きない。
+ */
+async function sendPendingReportNotifications() {
+  const supabase = getSupabase()
+  const replyTo = process.env.REPORT_EMAIL_TO ?? "kikotkk@gmail.com"
+  const { data: rows, error } = await supabase.rpc("claim_report_notifications", { max_rows: 20 })
+  if (error) {
+    console.error("[report-notify] claim failed:", error)
+    return { sent: 0, failed: 0 }
+  }
+  let sent = 0
+  let failed = 0
+  for (const r of (rows ?? []) as Array<Record<string, any>>) {
+    const base = { kind: r.kind, content: r.content, reason: r.reason }
+    const email = r.status === "resolved"
+      ? renderReportResolvedEmail({ ...base, fixSummary: r.fix_summary })
+      : renderReportDismissedEmail({ ...base, replyNote: r.reply_note })
+    const result = await sendEmail({ to: r.reporter_email, subject: email.subject, html: email.html, replyTo })
+    if (result.ok) {
+      sent++
+    } else {
+      failed++
+      // 次回に再送できるよう戻す
+      await supabase.from("content_reports").update({ notified_at: null }).eq("id", r.id)
+    }
+  }
+  return { sent, failed }
+}
+
+app.post("/reports/notify-pending", rateLimit, async (c) => {
+  try {
+    const result = await sendPendingReportNotifications()
+    return c.json({ ok: true, ...result })
+  } catch (error) {
+    console.error("REPORT NOTIFY HANDLER FAILED:", error)
     return c.json({ ok: false, reason: "INTERNAL_ERROR" }, 500)
   }
 })
@@ -820,5 +898,8 @@ serve({
 });
 
 console.log(`🚀 RootLink Server running on port ${port}`);
+
+// 起動時に送信待ちの完了・見送りメールを掃き出す（デプロイ前に溜まった分の救済）
+sendPendingReportNotifications().catch((e) => console.error("[report-notify] startup sweep failed:", e))
 
 
