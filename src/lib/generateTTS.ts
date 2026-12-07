@@ -7,7 +7,8 @@ const GENERIC_WORD_INSTRUCTIONS = (word: string) =>
   `Say only the English word '${word}' in a natural British accent. Speak as one continuous word. Never spell out any letter. Do not say any other word.`
 
 /**
- * 例文および短いフレーズ（ピリオドのない断片を含む）の読み上げ用 instructions。
+ * 単語の sense 例文 (word-audio) の読み上げ用 instructions。フレーズ (phrase-audio) では使わない
+ * (2026-12-07〜 フレーズは PHRASE_TTS_INSTRUCTIONS)。
  *
  * 2026-11-12 修正: "a ferocious beast" のようにピリオドのない短いフレーズで、
  * 冠詞 a がアルファベット読み（/eɪ/）されていた。原因は旧 instructions が
@@ -22,6 +23,36 @@ const SENTENCE_TTS_INSTRUCTIONS = [
   "Never pronounce the article 'a' or any single-letter word as a letter of the alphabet. Never spell out any word.",
   "Use a natural, clear British English accent with natural intonation and pacing.",
 ].join(" ")
+
+/**
+ * フレーズ (phrase_cards) の見出し・例文の読み上げ設定。
+ *
+ * 2026-12-07 変更: 旧方式 (SENTENCE_TTS_INSTRUCTIONS の「断片として読む・弱形で読む」長い指示) は
+ * 見出しのような短い断片で不自然な間・語尾の切れ・発声の崩れが出やすかったため、フレーズでは使わない。
+ * Cuppa の YouTube ナレーション (/admin/narration の英国英語) と同じ設定に揃え、機械チェックで
+ * 30/30 合格した作り方にする。旧方式に戻す分岐は残さない。
+ */
+const PHRASE_TTS_VOICE = "shimmer"
+const PHRASE_TTS_SPEED = 1.0
+const PHRASE_TTS_INSTRUCTIONS =
+  "Speak in a clear, natural British English accent with standard Received Pronunciation. Natural narration pace."
+
+/** 末尾に句読点が無ければ "." を付ける (文として読ませ、語尾の切れを防ぐ)。 */
+function withEndPunctuation(text: string): string {
+  const t = text.trim()
+  return /[.!?…]["'’”)]*$/.test(t) ? t : `${t}.`
+}
+
+/** 見出し用: 先頭を大文字にし、末尾に句読点が無ければ "." を付ける。 */
+export function phraseHeadwordInput(phrase: string): string {
+  const t = phrase.trim()
+  return withEndPunctuation(t.charAt(0).toUpperCase() + t.slice(1))
+}
+
+/** 例文用: 末尾に句読点が無ければ "." を付ける。 */
+export function phraseExampleInput(example: string): string {
+  return withEndPunctuation(example)
+}
 
 /**
  * IPA から発音 instructions を gpt-4o-mini で1文生成する。
@@ -134,11 +165,13 @@ export async function generatePhraseTTS(
 
   return withInFlight(audioPath, () =>
     runTTS({
-      input: exampleText,
-      instructions: SENTENCE_TTS_INSTRUCTIONS,
+      input: phraseExampleInput(exampleText),
+      instructions: PHRASE_TTS_INSTRUCTIONS,
       bucket: PHRASE_BUCKET,
       storagePath,
       audioPath,
+      voice: PHRASE_TTS_VOICE,
+      speed: PHRASE_TTS_SPEED,
     }),
   )
 }
@@ -253,11 +286,13 @@ export async function generatePhraseHeadwordTTS(
 
   return withInFlight(audioPath, () =>
     runTTS({
-      input: phraseText,
-      instructions: SENTENCE_TTS_INSTRUCTIONS,
+      input: phraseHeadwordInput(phraseText),
+      instructions: PHRASE_TTS_INSTRUCTIONS,
       bucket: PHRASE_BUCKET,
       storagePath,
       audioPath,
+      voice: PHRASE_TTS_VOICE,
+      speed: PHRASE_TTS_SPEED,
     }),
   )
 }
