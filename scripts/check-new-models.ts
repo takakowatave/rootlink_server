@@ -1,5 +1,5 @@
 /**
- * 新しいモデルの確認用。OpenAI を最大 50 回ほど呼ぶ (数十円まで)。DB は書き換えない。
+ * 新しいモデルの確認用。OpenAI を最大 60 回ほど呼ぶ (数十円まで)。DB は書き換えない。
  *   npx tsx scripts/check-new-models.ts <出力フォルダ>
  * .env の OPENAI_API_KEY を使う。ffmpeg が要る。
  * 音声は旧モデルと並べて、不合格の分も含めて保存する。判定と文章は results.json に出す。
@@ -7,7 +7,7 @@
 import "dotenv/config"
 import { mkdir, writeFile } from "node:fs/promises"
 import { join } from "node:path"
-import { synthesizeSpeech } from "../src/lib/generateTTS.js"
+import { SENTENCE_TTS_INSTRUCTIONS, synthesizeSpeech } from "../src/lib/generateTTS.js"
 import { findUnnaturalPauses } from "../src/lib/speechPauses.js"
 import { extractEtymologyPartsFromText } from "../src/lib/extractEtymologyPartsFromText.js"
 import { generateDerivatives } from "../src/lib/generateDerivatives.js"
@@ -26,6 +26,10 @@ const SPEECH = [
   { id: "3-question", voice: "coral", input: "Excuse me, where's the loo?" },
   { id: "7-slow-reply", voice: "shimmer", input: "Sorry for being slow to get back to you." },
   { id: "8-long", voice: "coral", input: "Everyone needs to do their bit to keep the office tidy." },
+  { id: "9-look-back", voice: "shimmer", input: "I can look back on my last relationship and laugh now." },
+  { id: "10-hire", voice: "shimmer", input: "Companies are reluctant to hire new graduates." },
+  { id: "11-told-off", voice: "coral", input: "I got told off by the nurses." },
+  { id: "12-visit", voice: "coral", input: "It's easier to visit the city than the other way around." },
   { id: "4-app-example", voice: "shimmer", input: "She seemed reluctant to answer." },
   { id: "5-app-phrase", voice: "shimmer", input: "put a sock in it" },
   { id: "6-app-word", voice: "shimmer", input: "articulate" },
@@ -62,7 +66,7 @@ for (const { id, voice, input } of SPEECH) {
     apiKey,
     input,
     voice,
-    instructions: BRITISH,
+    instructions: SENTENCE_TTS_INSTRUCTIONS,
     onAttempt: async ({ attempt, mp3, ...verdict }) => {
       attempts.push({ attempt, ...verdict })
       if (mp3) await writeFile(join(outDir, `${id}-new-try${attempt}.mp3`), mp3)

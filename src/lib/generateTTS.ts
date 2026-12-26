@@ -17,13 +17,18 @@ const GENERIC_WORD_INSTRUCTIONS = (word: string) =>
  * 「文として読む」としか指定しておらず、機能語の弱形を指定していなかったこと。
  * 対策として、断片でも自然な発話として読むこと、機能語を弱く読むこと、
  * アルファベット読み禁止を明記する。
+ *
+ * 2026-12-26 修正: 文の途中で途切れる問題が 3 回目。一息でつなげて読む指定を足し、
+ * できた音声も speechPauses.ts で検査する (指示だけでは防げない)。
  */
-const SENTENCE_TTS_INSTRUCTIONS = [
+export const SENTENCE_TTS_INSTRUCTIONS = [
   "This is an example sentence or a short phrase from an English vocabulary book. It may be a fragment without a period.",
   "Read it as a connected, natural utterance — not as a list of words or letters.",
   "Pronounce function words in their weak forms: a as /ə/, an as /ən/, the as /ðə/, and also keep to, of, for, and and unstressed.",
   "Never pronounce the article 'a' or any single-letter word as a letter of the alphabet. Never spell out any word.",
-  "Use a natural, clear British English accent with natural intonation and pacing.",
+  "Native British English speaker (Received Pronunciation).",
+  "Read it in one breath as a single smooth, connected phrase. Do not pause or break between words; pause only where there is a comma or full stop.",
+  "Link words together and keep function words weak. Relaxed everyday conversational speed, not slow or careful.",
 ].join(" ")
 
 /**
