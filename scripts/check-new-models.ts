@@ -1,12 +1,14 @@
 /**
- * 新しいモデルの確認用。OpenAI を約 40 回だけ呼ぶ (数円〜数十円)。DB は書き換えない。
+ * 新しいモデルの確認用。OpenAI を最大 50 回ほど呼ぶ (数十円まで)。DB は書き換えない。
  *   npx tsx scripts/check-new-models.ts <出力フォルダ>
- * .env の OPENAI_API_KEY を使う。音声は旧モデルと並べて保存し、文章は results.json に出す。
+ * .env の OPENAI_API_KEY を使う。ffmpeg が要る。
+ * 音声は旧モデルと並べて、不合格の分も含めて保存する。判定と文章は results.json に出す。
  */
 import "dotenv/config"
 import { mkdir, writeFile } from "node:fs/promises"
 import { join } from "node:path"
 import { synthesizeSpeech } from "../src/lib/generateTTS.js"
+import { findUnnaturalPauses } from "../src/lib/speechPauses.js"
 import { extractEtymologyPartsFromText } from "../src/lib/extractEtymologyPartsFromText.js"
 import { generateDerivatives } from "../src/lib/generateDerivatives.js"
 import { generateSensesAI } from "../src/lib/generateSensesAI.js"
@@ -22,6 +24,8 @@ const SPEECH = [
   { id: "1-short-phrase", voice: "coral", input: "Get your skates on!" },
   { id: "2-short-sentence", voice: "coral", input: "I'm absolutely knackered. Fancy a cuppa?" },
   { id: "3-question", voice: "coral", input: "Excuse me, where's the loo?" },
+  { id: "7-slow-reply", voice: "shimmer", input: "Sorry for being slow to get back to you." },
+  { id: "8-long", voice: "coral", input: "Everyone needs to do their bit to keep the office tidy." },
   { id: "4-app-example", voice: "shimmer", input: "She seemed reluctant to answer." },
   { id: "5-app-phrase", voice: "shimmer", input: "put a sock in it" },
   { id: "6-app-word", voice: "shimmer", input: "articulate" },
@@ -53,9 +57,23 @@ const results: Record<string, unknown> = {}
 for (const { id, voice, input } of SPEECH) {
   const before = await legacySpeech(input, voice)
   if (before) await writeFile(join(outDir, `${id}-old.mp3`), before)
-  const after = await synthesizeSpeech({ apiKey, input, voice, instructions: BRITISH })
-  if (after) await writeFile(join(outDir, `${id}-new.mp3`), after)
-  results[id] = { old: Boolean(before), new: Boolean(after) }
+  const attempts: unknown[] = []
+  const after = await synthesizeSpeech({
+    apiKey,
+    input,
+    voice,
+    instructions: BRITISH,
+    onAttempt: async ({ attempt, mp3, ...verdict }) => {
+      attempts.push({ attempt, ...verdict })
+      if (mp3) await writeFile(join(outDir, `${id}-new-try${attempt}.mp3`), mp3)
+    },
+  })
+  results[id] = {
+    input,
+    oldPauses: before ? await findUnnaturalPauses(input, before) : null,
+    newPassed: Boolean(after),
+    attempts,
+  }
 }
 
 for (const { word, raw } of WORDS) {

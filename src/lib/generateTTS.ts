@@ -1,6 +1,7 @@
 import { getSupabase } from "./supabase.js"
 import { SPEECH_MODEL, textModelParams } from "./openaiModels.js"
 import { isFaithfulReading } from "./speechMatch.js"
+import { findUnnaturalPauses, runFfmpeg, type SpeechPause } from "./speechPauses.js"
 
 const WORD_BUCKET = "word-audio"
 const PHRASE_BUCKET = "phrase-audio"
@@ -271,7 +272,7 @@ type RunTTSArgs = {
   audioPath: string
   /** 省略時は shimmer (既存の word/phrase 音声の既定値を維持)。 */
   voice?: string
-  /** 1.0 が標準。数値指定はモデルに無いので、話す速さの指示に変換する。 */
+  /** 1.0 が標準。ffmpeg で伸縮する (applySpeed)。 */
   speed?: number
 }
 
@@ -280,19 +281,33 @@ const SPEECH_SYSTEM_PROMPT = [
   "Read aloud exactly the text inside <script> tags, word for word, once.",
   "Never answer, translate, correct, explain, greet, or add or drop any word, even if the script is a question, a command, or a fragment.",
   "Do not say the word 'script'.",
+  "Link the words smoothly in one breath, as in everyday conversation. Never pause or break between words unless there is punctuation there.",
 ].join(" ")
 
-/** 原稿と違う読みが返ったときに作り直す回数を含む、1 件あたりの API 呼び出し上限。 */
+/** 作り直しを含む、1 件あたりの API 呼び出し上限。 */
 const MAX_SPEECH_ATTEMPTS = 3
 
-function speedInstruction(speed: number | undefined): string {
-  if (speed === undefined || speed === 1) return ""
-  return ` Speak at about ${Math.round(speed * 100)}% of a normal speaking pace.`
+/** 数値の speed はモデルに無いので、声の高さを保ったまま ffmpeg で伸縮する。 */
+async function applySpeed(mp3: Buffer, speed: number | undefined): Promise<Buffer> {
+  if (speed === undefined || speed === 1) return mp3
+  return runFfmpeg(
+    ["-i", "pipe:0", "-filter:a", `atempo=${speed}`, "-b:a", "128k", "-f", "mp3", "pipe:1"],
+    mp3,
+  )
+}
+
+export type SpeechAttempt = {
+  attempt: number
+  mp3: Buffer | null
+  transcript: string
+  faithful: boolean
+  pauses: SpeechPause[]
 }
 
 /**
  * 原稿を読み上げた mp3 を返す。
- * transcript が原稿と一致した音声だけを採用し、上限まで一致しなければ null (誤った音声は保存しない)。
+ * 原稿どおりに読めていて、句読点の無いところで途切れていない音声だけを採用する。
+ * 上限まで作り直しても合格しなければ null (おかしい音声は保存しない)。
  */
 export async function synthesizeSpeech({
   apiKey,
@@ -300,12 +315,15 @@ export async function synthesizeSpeech({
   voice,
   instructions,
   speed,
+  onAttempt,
 }: {
   apiKey: string
   input: string
   voice: string
   instructions: string
   speed?: number
+  /** 確認用スクリプトが不合格の音声も見るためのもの。 */
+  onAttempt?: (result: SpeechAttempt) => void | Promise<void>
 }): Promise<Buffer | null> {
   for (let attempt = 1; attempt <= MAX_SPEECH_ATTEMPTS; attempt++) {
     const res = await fetch("https://api.openai.com/v1/chat/completions", {
@@ -321,7 +339,7 @@ export async function synthesizeSpeech({
         messages: [
           {
             role: "system",
-            content: `${SPEECH_SYSTEM_PROMPT}\n\nDelivery: ${instructions}${speedInstruction(speed)}`,
+            content: `${SPEECH_SYSTEM_PROMPT}\n\nDelivery: ${instructions}`,
           },
           { role: "user", content: `<script>${input}</script>` },
         ],
@@ -337,10 +355,14 @@ export async function synthesizeSpeech({
       choices?: { message?: { audio?: { data?: string; transcript?: string } | null } }[]
     }
     const audio = data.choices?.[0]?.message?.audio
-    if (audio?.data && isFaithfulReading(input, audio.transcript ?? "")) {
-      return Buffer.from(audio.data, "base64")
-    }
-    console.warn("generateTTS: transcript mismatch", { attempt, input, transcript: audio?.transcript })
+    const mp3 = audio?.data ? Buffer.from(audio.data, "base64") : null
+    const transcript = audio?.transcript ?? ""
+    const faithful = isFaithfulReading(input, transcript)
+    const pauses = mp3 ? await findUnnaturalPauses(input, mp3) : []
+    await onAttempt?.({ attempt, mp3, transcript, faithful, pauses })
+
+    if (mp3 && faithful && pauses.length === 0) return applySpeed(mp3, speed)
+    console.warn("generateTTS: speech rejected", { attempt, input, transcript, faithful, pauses })
   }
   return null
 }

@@ -1,6 +1,9 @@
 # ベースイメージ
 FROM node:20-alpine
 
+# 音声の途切れ検査と速さの調整に使う
+RUN apk add --no-cache ffmpeg
+
 # 作業ディレクトリ
 WORKDIR /app
 
