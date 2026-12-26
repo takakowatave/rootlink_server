@@ -18,12 +18,11 @@
  */
 
 import type { NormalizedSenseGroup } from "./normalizeDictionary.js"
+import { textModelParams } from "./openaiModels.js"
 
 const OPENAI_API_URL =
   process.env.OPENAI_API_URL ?? "https://api.openai.com/v1/chat/completions"
 
-const OPENAI_MODEL =
-  process.env.OPENAI_TEXT_MODEL ?? process.env.OPENAI_MODEL ?? "gpt-4.1-mini"
 
 // GPT が返す1件分の sense データ（未検証の生データ）
 type GeneratedSenseItem = {
@@ -77,9 +76,8 @@ async function postOpenAI(
       Authorization: `Bearer ${process.env.OPENAI_API_KEY}`,
     },
     body: JSON.stringify({
-      model: OPENAI_MODEL,
+      ...textModelParams(0.2), // 安定した出力のために低め
       messages,
-      temperature: 0.2, // 安定した出力のために低め
     }),
   })
 

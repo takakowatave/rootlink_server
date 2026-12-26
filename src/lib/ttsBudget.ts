@@ -4,7 +4,7 @@ import { getSupabase } from "./supabase.js"
 /**
  * ttsBudget.ts
  *
- * 例文音声 TTS (OpenAI gpt-4o-mini-tts) の暴走防止ゲート。
+ * 例文音声 TTS (OpenAI) の暴走防止ゲート。
  * 日次 call 数カウンタと「同じテキストで失敗したら一定時間叩かない」の 2 本立て。
  *
  * なぜ必要か:

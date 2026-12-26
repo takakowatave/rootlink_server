@@ -38,6 +38,7 @@ import {
   renderReportResolvedEmail,
   renderReportDismissedEmail,
 } from "./lib/sendEmail.js";
+import { textModelParams } from "./lib/openaiModels.js"
 
 const app = new Hono();
 
@@ -849,9 +850,8 @@ app.post("/chat", async (c) => {
           Authorization: `Bearer ${process.env.OPENAI_API_KEY}`,
         },
         body: JSON.stringify({
-          model: "gpt-4o-mini",
+          ...textModelParams(0.7),
           messages: [{ role: "user", content: prompt }],
-          temperature: 0.7,
         }),
       }
     );

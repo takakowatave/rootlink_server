@@ -10,6 +10,8 @@
  * - stripCodeFence: ```json ... ``` の囲みを除去
  */
 
+import { textModelParams } from "./openaiModels.js"
+
 // 機能語 POS — 派生語生成をスキップする
 const FUNCTION_WORD_POS = new Set([
   "adposition",
@@ -81,8 +83,7 @@ export async function generateDerivatives(word: string, primaryPos?: string): Pr
       Authorization: `Bearer ${process.env.OPENAI_API_KEY}`,
     },
     body: JSON.stringify({
-      model: "gpt-4.1-mini",
-      temperature: 0,
+      ...textModelParams(0),
       messages: [
         {
           role: "system",

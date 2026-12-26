@@ -20,11 +20,11 @@
  * 4. 最終的に表示してよい part だけ返す
  */
 
+import { textModelParams } from "./openaiModels.js"
+
 const OPENAI_API_URL =
   process.env.OPENAI_API_URL ?? "https://api.openai.com/v1/chat/completions"
 
-const OPENAI_MODEL =
-  process.env.OPENAI_TEXT_MODEL ?? process.env.OPENAI_MODEL ?? "gpt-4.1-mini"
 
 // 低信頼なら part を出さない。
 // 必要なら後で調整しやすいよう定数化。
@@ -175,9 +175,8 @@ async function postOpenAI(
       Authorization: `Bearer ${process.env.OPENAI_API_KEY}`,
     },
     body: JSON.stringify({
-      model: OPENAI_MODEL,
+      ...textModelParams(0.1),
       messages,
-      temperature: 0.1,
     }),
   })
 

@@ -6,12 +6,11 @@
  */
 
 import type { EtymologyPartType } from "../types/etymology.js"
+import { textModelParams } from "./openaiModels.js"
 
 const OPENAI_API_URL =
   process.env.OPENAI_API_URL ?? "https://api.openai.com/v1/chat/completions"
 
-const OPENAI_MODEL =
-  process.env.OPENAI_TEXT_MODEL ?? process.env.OPENAI_MODEL ?? "gpt-4.1-mini"
 
 export type ExtractedEtymologyPart = {
   part_key: string
@@ -55,9 +54,8 @@ async function callOpenAI(prompt: string): Promise<string> {
       Authorization: `Bearer ${process.env.OPENAI_API_KEY}`,
     },
     body: JSON.stringify({
-      model: OPENAI_MODEL,
+      ...textModelParams(0.1),
       messages: [{ role: "user", content: prompt }],
-      temperature: 0.1,
     }),
   })
 

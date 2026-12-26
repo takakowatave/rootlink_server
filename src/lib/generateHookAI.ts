@@ -10,11 +10,10 @@
  */
 
 import type { RewrittenDictionary } from "./rewriteDictionary.js"
+import { textModelParams } from "./openaiModels.js"
 
 const OPENAI_API_URL =
   process.env.OPENAI_API_URL ?? "https://api.openai.com/v1/chat/completions"
-const OPENAI_MODEL =
-  process.env.OPENAI_TEXT_MODEL ?? process.env.OPENAI_MODEL ?? "gpt-4.1-mini"
 
 function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === "object" && value !== null
@@ -103,13 +102,12 @@ async function callOpenAI(prompt: string): Promise<string | null> {
       Authorization: `Bearer ${process.env.OPENAI_API_KEY}`,
     },
     body: JSON.stringify({
-      model: OPENAI_MODEL,
+      ...textModelParams(0.4),
       messages: [
         { role: "system", content: "You output compact Japanese etymology hooks as JSON." },
         { role: "user", content: prompt },
       ],
       response_format: { type: "json_object" },
-      temperature: 0.4,
     }),
   })
 
