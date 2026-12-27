@@ -61,7 +61,8 @@ const gptAudio: Engine = async (input) => {
   return take
 }
 
-function googleVoice(voiceName: string): Engine | null {
+/** family (Neural2 など) のイギリス英語の女声を一覧から選んで使う。 */
+function googleVoice(family: string): Engine | null {
   const gcloud = (...args: string[]) =>
     execFileSync("gcloud", args, { encoding: "utf8", stdio: ["ignore", "pipe", "ignore"] }).trim()
   let token: string
@@ -72,13 +73,26 @@ function googleVoice(voiceName: string): Engine | null {
   } catch {
     return null
   }
+  const headers = { Authorization: `Bearer ${token}`, "x-goog-user-project": project, "Content-Type": "application/json" }
+  const voiceName = (async () => {
+    const res = await fetch("https://texttospeech.googleapis.com/v1/voices?languageCode=en-GB", { headers })
+    if (!res.ok) throw new Error(`${res.status} ${(await res.text()).slice(0, 200)}`)
+    const { voices } = (await res.json()) as { voices: { name: string; ssmlGender: string }[] }
+    const women = voices.filter((v) => v.name.includes(family) && v.ssmlGender === "FEMALE").map((v) => v.name).sort()
+    const name = women.find((n) => n.endsWith("-Aoede")) ?? women[0]
+    if (!name) throw new Error(`${family} の女声が無い`)
+    console.log(`google ${family}: ${name}`)
+    return name
+  })()
+  voiceName.catch(() => {})
   return async (input) => {
+    const name = await voiceName
     const res = await fetch("https://texttospeech.googleapis.com/v1/text:synthesize", {
       method: "POST",
-      headers: { Authorization: `Bearer ${token}`, "x-goog-user-project": project, "Content-Type": "application/json" },
+      headers,
       body: JSON.stringify({
         input: { text: input },
-        voice: { languageCode: "en-GB", name: voiceName },
+        voice: { languageCode: "en-GB", name },
         audioConfig: { audioEncoding: "MP3" },
       }),
     })
@@ -91,8 +105,8 @@ function googleVoice(voiceName: string): Engine | null {
 const engines: Record<string, Engine | null> = {
   "gpt-audio-1.5": gptAudio,
   "openai-now": speechApi("gpt-4o-mini-tts"),
-  "google-chirp3-hd": googleVoice("en-GB-Chirp3-HD-Aoede"),
-  "google-neural2": googleVoice("en-GB-Neural2-A"),
+  "google-chirp3-hd": googleVoice("Chirp3-HD"),
+  "google-neural2": googleVoice("Neural2"),
 }
 
 type Row = { text: string; run: number; file: string; pauses: SpeechPause[]; faithful?: boolean; transcript?: string }
