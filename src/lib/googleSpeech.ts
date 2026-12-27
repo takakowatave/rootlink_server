@@ -24,6 +24,11 @@ export const SPEECH_VOICES: Record<SpeechLang, string> = {
  */
 const RATE_STEPS = [1, 0.96, 1.05]
 
+/** 見出しの記号を、声に出せる形に直す。someone/something は or でつなぎ、(number) のような補足は読まない。 */
+export function speakableHeadword(phrase: string): string {
+  return phrase.replace(/\([^)]*\)/g, " ").replace(/\s*\/\s*/g, " or ").replace(/\s+/g, " ").trim() || phrase
+}
+
 type Credentials = { token: string; quotaProject?: string }
 
 let cached: (Credentials & { expiresAt: number }) | null = null

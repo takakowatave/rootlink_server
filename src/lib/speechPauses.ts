@@ -13,10 +13,15 @@ const FRAME = SAMPLE_RATE / 100
 
 /** 発話の最大音量からこれだけ小さければ無音とみなす。 */
 const SILENCE_DB = -35
+/**
+ * 声が本当に止まったところは、最大音量からこの程度までは必ず下がる (実測で -60〜-75dB)。
+ * fifth の th や scrape の p のような弱い子音は -40〜-50dB で止まるので、ここで見分ける。
+ */
+const DEEP_SILENCE_DB = -55
 /** これより短い無音は子音の閉鎖 (quick kip の k など、実測で 0.13〜0.14 秒) で自然に出るので見ない。 */
 const MIN_PAUSE_SEC = 0.16
 /** 句読点の位置 (文字数の割合) と無音の位置 (時間の割合) のずれの許容幅。 */
-const PUNCTUATION_TOLERANCE = 0.15
+const PUNCTUATION_TOLERANCE = 0.2
 
 export type SpeechPause = { startSec: number; durationSec: number }
 
@@ -45,7 +50,9 @@ export function findPauses(pcm: Buffer): { pauses: SpeechPause[]; startSec: numb
     for (let j = 0; j < FRAME; j++) sum += pcm.readInt16LE(i + j * 2) ** 2
     frames.push(Math.sqrt(sum / FRAME))
   }
-  const threshold = Math.max(0, ...frames) * 10 ** (SILENCE_DB / 20)
+  const peak = Math.max(0, ...frames)
+  const threshold = peak * 10 ** (SILENCE_DB / 20)
+  const deepThreshold = peak * 10 ** (DEEP_SILENCE_DB / 20)
   const loud = frames.map((rms) => rms > threshold)
   const first = loud.indexOf(true)
   const last = loud.lastIndexOf(true)
@@ -57,7 +64,8 @@ export function findPauses(pcm: Buffer): { pauses: SpeechPause[]; startSec: numb
       if (quietFrom < 0) quietFrom = i
     } else if (quietFrom >= 0) {
       const durationSec = (i - quietFrom) / 100
-      if (durationSec >= MIN_PAUSE_SEC) pauses.push({ startSec: quietFrom / 100, durationSec })
+      const stopped = frames.slice(quietFrom, i).some((rms) => rms <= deepThreshold)
+      if (durationSec >= MIN_PAUSE_SEC && stopped) pauses.push({ startSec: quietFrom / 100, durationSec })
       quietFrom = -1
     }
   }

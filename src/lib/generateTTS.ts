@@ -1,5 +1,5 @@
 import { getSupabase } from "./supabase.js"
-import { synthesizeSpeech, type SpeechLang } from "./googleSpeech.js"
+import { speakableHeadword, synthesizeSpeech, type SpeechLang } from "./googleSpeech.js"
 import { reserveMonthlySpeechRequest } from "./ttsBudget.js"
 
 const WORD_BUCKET = "word-audio"
@@ -167,7 +167,7 @@ export async function generatePhraseHeadwordTTS(
 
   return withInFlight(audioPath, () =>
     runTTS({
-      input: phraseText,
+      input: speakableHeadword(phraseText),
       bucket: PHRASE_BUCKET,
       storagePath,
       audioPath,
