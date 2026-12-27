@@ -1,7 +1,7 @@
 /**
  * 文の途中で途切れる割合を音声モデルごとに比べる。作り直しはせず、1 回ごとの結果をそのまま数える。
  *   npx tsx scripts/compare-voices.ts <出力フォルダ> [1 文あたりの回数 (既定 5)]
- * .env の OPENAI_API_KEY と ffmpeg が要る。Google は gcloud にログイン済みで API が有効なときだけ試す。
+ * ffmpeg が要る。OpenAI は OPENAI_API_KEY があるとき、Google は gcloud にログイン済みで API が有効なときだけ試す。
  * DB は書き換えない。音声は全部保存し、判定は compare.json に出す。
  */
 import "dotenv/config"
@@ -14,11 +14,11 @@ import { findUnnaturalPauses, type SpeechPause } from "../src/lib/speechPauses.j
 const outDir = process.argv[2]
 const runs = Number(process.argv[3] ?? 5)
 const apiKey = process.env.OPENAI_API_KEY ?? ""
-if (!outDir || !apiKey || !Number.isInteger(runs) || runs < 1 || runs > 10) {
-  throw new Error("出力フォルダと OPENAI_API_KEY が必要 (回数は 1〜10)")
+if (!outDir || !Number.isInteger(runs) || runs < 1 || runs > 10) {
+  throw new Error("出力フォルダが必要 (回数は 1〜10)")
 }
 
-// 前半 4 つと 7 は、意味のまとまりの途中で切れていた表現。
+// 今の音声で、意味のまとまりの途中が切れていた表現と例文を中心に選んだ。
 const TEXTS = [
   "get out of it",
   "have had enough of something",
@@ -30,6 +30,16 @@ const TEXTS = [
   "We have a fortnightly team meeting on Mondays.",
   "Nothing seems to faze her, even angry customers.",
   "My aunt is always the life and soul of the party.",
+  "kick off",
+  "do lines",
+  "out of the running",
+  "come over faint",
+  "serves you right",
+  "I made a complete prat of myself at the office party.",
+  "Companies are reluctant to hire new graduates.",
+  "It's easier to visit the city than the other way around.",
+  "All the bedrooms in the hotel are en suite.",
+  "I'm sorry I lost my temper earlier.",
 ]
 
 type Take = { mp3: Buffer; faithful?: boolean; transcript?: string }
@@ -61,8 +71,8 @@ const gptAudio: Engine = async (input) => {
   return take
 }
 
-/** family (Neural2 など) のイギリス英語の女声を一覧から選んで使う。 */
-function googleVoice(family: string): Engine | null {
+/** 名前に key (Neural2 や Chirp3-HD-Kore) を含むイギリス英語の女声を一覧から選んで使う。 */
+function googleVoice(key: string): Engine | null {
   const gcloud = (...args: string[]) =>
     execFileSync("gcloud", args, { encoding: "utf8", stdio: ["ignore", "pipe", "ignore"] }).trim()
   let token: string
@@ -78,10 +88,10 @@ function googleVoice(family: string): Engine | null {
     const res = await fetch("https://texttospeech.googleapis.com/v1/voices?languageCode=en-GB", { headers })
     if (!res.ok) throw new Error(`${res.status} ${(await res.text()).slice(0, 200)}`)
     const { voices } = (await res.json()) as { voices: { name: string; ssmlGender: string }[] }
-    const women = voices.filter((v) => v.name.includes(family) && v.ssmlGender === "FEMALE").map((v) => v.name).sort()
-    const name = women.find((n) => n.endsWith("-Aoede")) ?? women[0]
-    if (!name) throw new Error(`${family} の女声が無い`)
-    console.log(`google ${family}: ${name}`)
+    const women = voices.filter((v) => v.name.includes(key) && v.ssmlGender === "FEMALE").map((v) => v.name).sort()
+    const name = women[0]
+    if (!name) throw new Error(`${key} の女声が無い`)
+    console.log(`google ${key}: ${name}`)
     return name
   })()
   voiceName.catch(() => {})
@@ -103,10 +113,13 @@ function googleVoice(family: string): Engine | null {
 }
 
 const engines: Record<string, Engine | null> = {
-  "gpt-audio-1.5": gptAudio,
-  "openai-now": speechApi("gpt-4o-mini-tts"),
-  "google-chirp3-hd": googleVoice("Chirp3-HD"),
-  "google-neural2": googleVoice("Neural2"),
+  "gpt-audio-1.5": apiKey ? gptAudio : null,
+  "openai-now": apiKey ? speechApi("gpt-4o-mini-tts") : null,
+  "chirp3-aoede": googleVoice("Chirp3-HD-Aoede"),
+  "chirp3-kore": googleVoice("Chirp3-HD-Kore"),
+  "chirp3-leda": googleVoice("Chirp3-HD-Leda"),
+  neural2: googleVoice("Neural2"),
+  studio: googleVoice("Studio"),
 }
 
 type Row = { text: string; run: number; file: string; pauses: SpeechPause[]; faithful?: boolean; transcript?: string }
@@ -114,7 +127,8 @@ type Row = { text: string; run: number; file: string; pauses: SpeechPause[]; fai
 async function compare(name: string, engine: Engine | null): Promise<{ rows: Row[]; errors: string[] }> {
   const rows: Row[] = []
   const errors: string[] = []
-  if (!engine) return { rows, errors: ["使えない (gcloud 未ログイン)"] }
+  // 同じ入力で毎回同じ音声になるかも見られるよう、全部の回を保存する。
+  if (!engine) return { rows, errors: ["使えない (キーが無い、または gcloud に未ログイン)"] }
   for (const [i, text] of TEXTS.entries()) {
     // 1 文ぶんずつ並列。最初の文で全部失敗したモデルは、使えないとみなして止める。
     await Promise.all(
