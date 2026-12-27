@@ -26,25 +26,32 @@ const RATE_STEPS = [1, 0.96, 1.05]
 
 type Credentials = { token: string; quotaProject?: string }
 
-let cachedToken: { token: string; expiresAt: number } | null = null
+let cached: (Credentials & { expiresAt: number }) | null = null
 
 /** Cloud Run ではサービスアカウント、手元では gcloud のログインを使う。鍵ファイルは要らない。 */
 async function getCredentials(): Promise<Credentials> {
-  if (!process.env.K_SERVICE) {
-    const run = promisify(execFile)
-    const token = (await run("gcloud", ["auth", "print-access-token"])).stdout.trim()
-    const quotaProject = (await run("gcloud", ["config", "get-value", "project"])).stdout.trim()
-    return { token, quotaProject }
-  }
-  if (cachedToken && cachedToken.expiresAt > Date.now()) return { token: cachedToken.token }
+  if (cached && cached.expiresAt > Date.now()) return cached
+  const fetched = process.env.K_SERVICE ? await fromMetadataServer() : await fromGcloud()
+  cached = fetched
+  return fetched
+}
+
+async function fromMetadataServer(): Promise<Credentials & { expiresAt: number }> {
   const res = await fetch(
     "http://metadata.google.internal/computeMetadata/v1/instance/service-accounts/default/token",
     { headers: { "Metadata-Flavor": "Google" } },
   )
   if (!res.ok) throw new Error(`metadata token: ${res.status}`)
   const data = (await res.json()) as { access_token: string; expires_in: number }
-  cachedToken = { token: data.access_token, expiresAt: Date.now() + (data.expires_in - 60) * 1000 }
-  return { token: data.access_token }
+  return { token: data.access_token, expiresAt: Date.now() + (data.expires_in - 60) * 1000 }
+}
+
+async function fromGcloud(): Promise<Credentials & { expiresAt: number }> {
+  const run = promisify(execFile)
+  const token = (await run("gcloud", ["auth", "print-access-token"])).stdout.trim()
+  const quotaProject = (await run("gcloud", ["config", "get-value", "project"])).stdout.trim()
+  // gcloud は期限の近いトークンを返すことがあるので、短めに使い回す。
+  return { token, quotaProject, expiresAt: Date.now() + 3 * 60 * 1000 }
 }
 
 /** Google の MP3 は声によって 32〜64kbps に落ちるので、無圧縮で受け取って 128kbps の mp3 にする。 */
