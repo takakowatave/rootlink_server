@@ -320,6 +320,7 @@ export async function synthesizeSpeech({
   voice,
   instructions,
   speed,
+  maxAttempts = MAX_SPEECH_ATTEMPTS,
   onAttempt,
 }: {
   apiKey: string
@@ -327,10 +328,11 @@ export async function synthesizeSpeech({
   voice: string
   instructions: string
   speed?: number
+  maxAttempts?: number
   /** 確認用スクリプトが不合格の音声も見るためのもの。 */
   onAttempt?: (result: SpeechAttempt) => void | Promise<void>
 }): Promise<Buffer | null> {
-  for (let attempt = 1; attempt <= MAX_SPEECH_ATTEMPTS; attempt++) {
+  for (let attempt = 1; attempt <= maxAttempts; attempt++) {
     const res = await fetch("https://api.openai.com/v1/chat/completions", {
       method: "POST",
       headers: {
