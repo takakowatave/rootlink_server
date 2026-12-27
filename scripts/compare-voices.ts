@@ -1,6 +1,6 @@
 /**
  * 文の途中で途切れる割合を音声モデルごとに比べる。作り直しはせず、1 回ごとの結果をそのまま数える。
- *   npx tsx scripts/compare-voices.ts <出力フォルダ> [1 文あたりの回数 (既定 5)]
+ *   npx tsx scripts/compare-voices.ts <出力フォルダ> [1 文あたりの回数 (既定 5)] [声をカンマ区切り] [文の番号をカンマ区切り]
  * ffmpeg が要る。OpenAI は OPENAI_API_KEY があるとき、Google は gcloud にログイン済みで API が有効なときだけ試す。
  * DB は書き換えない。音声は全部保存し、判定は compare.json に出す。
  */
@@ -9,10 +9,12 @@ import { execFileSync } from "node:child_process"
 import { mkdir, writeFile } from "node:fs/promises"
 import { join } from "node:path"
 import { SENTENCE_TTS_INSTRUCTIONS, synthesizeSpeech } from "../src/lib/generateTTS.js"
-import { findUnnaturalPauses, type SpeechPause } from "../src/lib/speechPauses.js"
+import { findUnnaturalPauses, runFfmpeg, type SpeechPause } from "../src/lib/speechPauses.js"
 
 const outDir = process.argv[2]
 const runs = Number(process.argv[3] ?? 5)
+const onlyVoices = process.argv[4]?.split(",")
+const onlyTexts = process.argv[5]?.split(",").map(Number)
 const apiKey = process.env.OPENAI_API_KEY ?? ""
 if (!outDir || !Number.isInteger(runs) || runs < 1 || runs > 10) {
   throw new Error("出力フォルダが必要 (回数は 1〜10)")
@@ -103,12 +105,14 @@ function googleVoice(key: string): Engine | null {
       body: JSON.stringify({
         input: { text: input },
         voice: { languageCode: "en-GB", name },
-        audioConfig: { audioEncoding: "MP3" },
+        // Google が返す MP3 は声によって 32kbps まで落ちるので、無圧縮で受け取って自分で変換する。
+        audioConfig: { audioEncoding: "LINEAR16" },
       }),
     })
     if (!res.ok) throw new Error(`${res.status} ${(await res.text()).slice(0, 200)}`)
     const { audioContent } = (await res.json()) as { audioContent: string }
-    return { mp3: Buffer.from(audioContent, "base64") }
+    const wav = Buffer.from(audioContent, "base64")
+    return { mp3: await runFfmpeg(["-i", "pipe:0", "-b:a", "128k", "-f", "mp3", "pipe:1"], wav) }
   }
 }
 
@@ -130,6 +134,7 @@ async function compare(name: string, engine: Engine | null): Promise<{ rows: Row
   // 同じ入力で毎回同じ音声になるかも見られるよう、全部の回を保存する。
   if (!engine) return { rows, errors: ["使えない (キーが無い、または gcloud に未ログイン)"] }
   for (const [i, text] of TEXTS.entries()) {
+    if (onlyTexts && !onlyTexts.includes(i + 1)) continue
     // 1 文ぶんずつ並列。最初の文で全部失敗したモデルは、使えないとみなして止める。
     await Promise.all(
       Array.from({ length: runs }, async (_, r) => {
@@ -150,7 +155,7 @@ async function compare(name: string, engine: Engine | null): Promise<{ rows: Row
 
 await mkdir(outDir, { recursive: true })
 const entries = await Promise.all(
-  Object.entries(engines).map(async ([name, engine]) => [name, await compare(name, engine)] as const),
+  Object.entries(engines).filter(([name]) => onlyVoices?.includes(name) ?? true).map(async ([name, engine]) => [name, await compare(name, engine)] as const),
 )
 await writeFile(join(outDir, "compare.json"), JSON.stringify(Object.fromEntries(entries), null, 2))
 for (const [name, { rows, errors }] of entries) {
