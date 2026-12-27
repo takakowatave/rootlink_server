@@ -12,7 +12,7 @@ import { getSupabase } from "./supabase.js"
  * - deck_words.example の override が dictionary_cache と不整合で、ユーザー再生のたびに
  *   新 hash パスで TTS が走る可能性がある
  * - 公式デッキで override がある deck_word は ~5,000 件以上。全部が 1 日で叩かれる最悪ケースを塞ぐ
- * - Google TTS は無料枠 (Neural2 は月 100 万字) を超えると従量課金なので、Oxford 用の oxfordGuard と同じ思想で封じる
+ * - Google TTS は無料枠 (Chirp 3 HD は月 100 万字) を超えると従量課金なので、Oxford 用の oxfordGuard と同じ思想で封じる
  *
  * やらないこと:
  * - 認証ユーザー単位の quota (今回は global cap)

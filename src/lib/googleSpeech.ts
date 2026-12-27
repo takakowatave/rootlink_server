@@ -5,24 +5,24 @@ import { findUnnaturalPauses, runFfmpeg, type SpeechPause } from "./speechPauses
 /**
  * googleSpeech.ts
  *
- * Google Cloud Text-to-Speech の Neural2 で読み上げ音声を作る。
- * 2027-01-06 に止まる gpt-4o-mini-tts の後継。gpt-4o-mini-tts は文の途中でランダムに途切れたが、
- * Neural2 は同じ文なら毎回同じ音声になり、20 文の比較で途切れは 0 本だった。
+ * Google Cloud Text-to-Speech の Chirp 3 HD で読み上げ音声を作る。
+ * 2027-01-06 に止まる gpt-4o-mini-tts の後継。声は聴き比べで選んだ Callirrhoe に全言語でそろえる。
+ * 同じ文でも作るたびに少し変わり、まれに文の途中で途切れるので、毎回検査して途切れたら作り直す。
  */
 
 export type SpeechLang = "en-GB" | "en-US" | "ja-JP"
 
 export const SPEECH_VOICES: Record<SpeechLang, string> = {
-  "en-GB": "en-GB-Neural2-A",
-  "en-US": "en-US-Neural2-F",
-  "ja-JP": "ja-JP-Neural2-B",
+  "en-GB": "en-GB-Chirp3-HD-Callirrhoe",
+  "en-US": "en-US-Chirp3-HD-Callirrhoe",
+  "ja-JP": "ja-JP-Chirp3-HD-Callirrhoe",
 }
 
 /**
  * 途切れが見つかったときに試す速さの倍率。
- * 同じ条件だと同じ音声しか返らないので、速さをわずかに変えて作り直す。
+ * 同じ条件だと同じ音声が返ることもあるので、聞き分けられないほど速さを変えて作り直す。
  */
-const RATE_STEPS = [1, 0.96, 1.05]
+const RATE_STEPS = [1, 0.98, 1.02, 0.96]
 
 /** 見出しの記号を、声に出せる形に直す。someone/something は or でつなぎ、(number) のような補足は読まない。 */
 export function speakableHeadword(phrase: string): string {
