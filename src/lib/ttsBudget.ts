@@ -4,14 +4,15 @@ import { getSupabase } from "./supabase.js"
 /**
  * ttsBudget.ts
  *
- * 例文音声 TTS (OpenAI) の暴走防止ゲート。
- * 日次 call 数カウンタと「同じテキストで失敗したら一定時間叩かない」の 2 本立て。
+ * 音声 TTS (Google) の暴走防止ゲート。
+ * 日次 call 数カウンタ、「同じテキストで失敗したら一定時間叩かない」、
+ * 全経路共通の月次リクエスト上限の 3 本立て。
  *
  * なぜ必要か:
  * - deck_words.example の override が dictionary_cache と不整合で、ユーザー再生のたびに
  *   新 hash パスで TTS が走る可能性がある
  * - 公式デッキで override がある deck_word は ~5,000 件以上。全部が 1 日で叩かれる最悪ケースを塞ぐ
- * - OpenAI TTS は従量課金なので、Oxford 用の oxfordGuard と同じ思想で封じる
+ * - Google TTS は無料枠 (Neural2 は月 100 万字) を超えると従量課金なので、Oxford 用の oxfordGuard と同じ思想で封じる
  *
  * やらないこと:
  * - 認証ユーザー単位の quota (今回は global cap)
@@ -23,7 +24,7 @@ import { getSupabase } from "./supabase.js"
 export type TtsBudgetKind = "word_example" | "narration"
 
 /**
- * 1 日あたりの OpenAI 呼び出し上限。
+ * 1 日あたりの音声生成の上限。
  * - word_example: ユーザー再生起点なので 1,500/day
  * - narration: 管理者手動運用、1 動画 100〜200 行想定なので 500/day
  */
@@ -31,6 +32,9 @@ export const TTS_DAILY_LIMITS: Record<TtsBudgetKind, number> = {
   word_example: 1500,
   narration: 500,
 }
+
+/** 作り直しも含めた、Google への月間リクエスト上限。1 件平均 50 字として無料枠の半分ほど。 */
+const MONTHLY_SPEECH_REQUEST_LIMIT = 10_000
 
 /** 失敗した hash を再試行してよくなるまでの待機時間。 */
 const FAILURE_COOLDOWN_HOURS = 6
@@ -90,6 +94,20 @@ export async function reserveTtsCall(
     console.error("TTS BUDGET BUMP THREW:", error)
     return { ok: true }
   }
+}
+
+/**
+ * Google へのリクエスト 1 回ごとに必ず通す。月の上限に達しているか、数えられなければ throw して止める。
+ * 日次カウンタの表を、月初日の行として使い回す。
+ */
+export async function reserveMonthlySpeechRequest(): Promise<void> {
+  const { data, error } = await getSupabase().rpc("bump_tts_counter", {
+    p_date: `${currentPeriodDateJst().slice(0, 7)}-01`,
+    p_kind: "google_speech_month",
+    p_limit: MONTHLY_SPEECH_REQUEST_LIMIT,
+  })
+  if (error) throw new Error(`speech counter failed: ${error.message}`)
+  if (typeof data !== "number" || data < 0) throw new Error("monthly speech request limit reached")
 }
 
 /** 失敗を記録して 6 時間 cooldown にする。 */

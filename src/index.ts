@@ -16,6 +16,7 @@ import {
   generateNarrationTTS,
   storageObjectExists,
 } from "./lib/generateTTS.js";
+import { SPEECH_VOICES, type SpeechLang } from "./lib/googleSpeech.js";
 import {
   hashExampleText,
   reserveTtsCall,
@@ -38,7 +39,6 @@ import {
   renderReportResolvedEmail,
   renderReportDismissedEmail,
 } from "./lib/sendEmail.js";
-import { textModelParams } from "./lib/openaiModels.js"
 
 const app = new Hono();
 
@@ -296,11 +296,7 @@ app.post("/audio", rateLimit, async (c) => {
       }
 
       // Oxford に音声が確定的に無い語 ("paster" のような派生形など) は
-      // OpenAI TTS でフォールバックする。GENERIC_WORD_INSTRUCTIONS のみを
-      // 使い、IPA 由来の instructions は渡さない。
-      // 2026-09-16 事故は cache 内の ttsInstructions ("rhymes with X") が
-      // TTS に別語を読ませたのが原因。ここでは instructions を保存せず、
-      // 単語自身だけを input にして "この英単語を英国発音で" とだけ命じる。
+      // TTS でフォールバックする。
       // Oxford が一時的失敗 (transient) の時は絶対にフォールバックしない。
       // Oxford 復活時に本物の音声が取れる可能性を潰さないため。
       if (oxford.status === "no_audio") {
@@ -421,7 +417,7 @@ app.post("/audio/word/example", async (c) => {
     const usesHashPath = Boolean(deckExample) && deckExample !== (cacheExample ?? "").trim()
     const textHash = hashExampleText(textToSpeak)
 
-    // 既に Storage にあればそれを返す。budget は消費しない (OpenAI を呼ばないため)。
+    // 既に Storage にあればそれを返す。budget は消費しない (TTS を呼ばないため)。
     if (usesHashPath) {
       const storagePath = `word-audio/example_v2_${textHash}.mp3`
       if (await storageObjectExists("word-audio", `example_v2_${textHash}.mp3`)) {
@@ -448,7 +444,7 @@ app.post("/audio/word/example", async (c) => {
       }
     }
 
-    // ここから OpenAI TTS を叩く経路。日次 budget と失敗 cooldown をゲートで通す。
+    // ここから TTS を叩く経路。日次 budget と失敗 cooldown をゲートで通す。
     const decision = await reserveTtsCall("word_example", textHash)
     if (!decision.ok) {
       // DAILY_BUDGET_EXCEEDED / RECENT_FAILURE。クライアントは NO_AUDIO と同じに扱う。
@@ -482,12 +478,22 @@ app.post("/audio/word/example", async (c) => {
   }
 })
 
+function isSpeechLang(value: unknown): value is SpeechLang {
+  return typeof value === "string" && Object.hasOwn(SPEECH_VOICES, value)
+}
+
+/** lang を送らない呼び出し (OpenAI のころの voice / instructions 指定) は、原稿と指示文から言語を決める。 */
+function guessNarrationLang(text: string, instructions: unknown): SpeechLang {
+  if (/[\p{Script=Hiragana}\p{Script=Katakana}\p{Script=Han}]/u.test(text)) return "ja-JP"
+  return typeof instructions === "string" && /\bAmerican\b/i.test(instructions) ? "en-US" : "en-GB"
+}
+
 /* =========================
  * 5a-2. Audio for admin narration (Cuppa 長尺動画用)
  * =========================
  * - 認証: Supabase Bearer access_token + ADMIN_EMAILS (env, カンマ区切り) に含まれるメールのみ
  * - 予算: tts_daily_counters.kind='narration' (500/day)
- * - 保存: word-audio bucket に narration_<hash>.mp3 (voice/instructions/text の合成 hash)
+ * - 保存: word-audio bucket に narration_<hash>.mp3 (声/速さ/原稿の合成 hash)
  * - 返却: { ok, audioUrl } (既存の /audio/* と同じ形)
  */
 app.post("/audio/narration", async (c) => {
@@ -510,22 +516,20 @@ app.post("/audio/narration", async (c) => {
 
     const body = (await c.req.json().catch(() => ({}))) as {
       text?: unknown
-      voice?: unknown
+      lang?: unknown
       instructions?: unknown
       speed?: unknown
     }
     const text = typeof body.text === "string" ? body.text.trim() : ""
-    const voice = typeof body.voice === "string" ? body.voice : "shimmer"
-    const instructions = typeof body.instructions === "string" ? body.instructions.slice(0, 2000) : ""
-    // OpenAI 仕様: 0.25〜4.0。安全のため 0.5〜2.0 に絞る。
+    const lang = isSpeechLang(body.lang) ? body.lang : guessNarrationLang(text, body.instructions)
     const speedRaw = typeof body.speed === "number" ? body.speed : 1.0
     const speed = Math.max(0.5, Math.min(2.0, speedRaw))
 
     if (!text) return c.json({ ok: false, reason: "EMPTY_TEXT" }, 400)
     if (text.length > 2000) return c.json({ ok: false, reason: "TEXT_TOO_LONG" }, 400)
 
-    // 同じ voice + instructions + speed + text は Storage にキャッシュ共有させる。
-    const textHash = hashExampleText(`${voice}::${speed}::${instructions}::${text}`)
+    // 同じ声 + 速さ + 原稿 は Storage にキャッシュ共有させる。
+    const textHash = hashExampleText(`${SPEECH_VOICES[lang]}::${speed}::${text}`)
 
     // 既にあれば budget を消費せずに URL だけ返す (/audio/word/example と同じ方針)
     const storagePath = `narration_${textHash}.mp3`
@@ -540,7 +544,7 @@ app.post("/audio/narration", async (c) => {
       return c.json({ ok: false, reason: decision.reason }, status)
     }
 
-    const audioPath = await generateNarrationTTS(textHash, text, voice, instructions, speed)
+    const audioPath = await generateNarrationTTS(textHash, text, lang, speed)
     if (!audioPath) {
       await recordTtsFailure(textHash, "NARRATION_TTS_FAILED")
       return c.json({ ok: false, reason: "TTS_FAILED" }, 500)
@@ -850,8 +854,9 @@ app.post("/chat", async (c) => {
           Authorization: `Bearer ${process.env.OPENAI_API_KEY}`,
         },
         body: JSON.stringify({
-          ...textModelParams(0.7),
+          model: "gpt-4o-mini",
           messages: [{ role: "user", content: prompt }],
+          temperature: 0.7,
         }),
       }
     );

@@ -1,0 +1,103 @@
+import { execFile } from "node:child_process"
+import { promisify } from "node:util"
+import { findUnnaturalPauses, runFfmpeg, type SpeechPause } from "./speechPauses.js"
+
+/**
+ * googleSpeech.ts
+ *
+ * Google Cloud Text-to-Speech の Neural2 で読み上げ音声を作る。
+ * 2027-01-06 に止まる gpt-4o-mini-tts の後継。gpt-4o-mini-tts は文の途中でランダムに途切れたが、
+ * Neural2 は同じ文なら毎回同じ音声になり、20 文の比較で途切れは 0 本だった。
+ */
+
+export type SpeechLang = "en-GB" | "en-US" | "ja-JP"
+
+export const SPEECH_VOICES: Record<SpeechLang, string> = {
+  "en-GB": "en-GB-Neural2-A",
+  "en-US": "en-US-Neural2-F",
+  "ja-JP": "ja-JP-Neural2-B",
+}
+
+/**
+ * 途切れが見つかったときに試す速さの倍率。
+ * 同じ条件だと同じ音声しか返らないので、速さをわずかに変えて作り直す。
+ */
+const RATE_STEPS = [1, 0.96, 1.05]
+
+type Credentials = { token: string; quotaProject?: string }
+
+let cachedToken: { token: string; expiresAt: number } | null = null
+
+/** Cloud Run ではサービスアカウント、手元では gcloud のログインを使う。鍵ファイルは要らない。 */
+async function getCredentials(): Promise<Credentials> {
+  if (!process.env.K_SERVICE) {
+    const run = promisify(execFile)
+    const token = (await run("gcloud", ["auth", "print-access-token"])).stdout.trim()
+    const quotaProject = (await run("gcloud", ["config", "get-value", "project"])).stdout.trim()
+    return { token, quotaProject }
+  }
+  if (cachedToken && cachedToken.expiresAt > Date.now()) return { token: cachedToken.token }
+  const res = await fetch(
+    "http://metadata.google.internal/computeMetadata/v1/instance/service-accounts/default/token",
+    { headers: { "Metadata-Flavor": "Google" } },
+  )
+  if (!res.ok) throw new Error(`metadata token: ${res.status}`)
+  const data = (await res.json()) as { access_token: string; expires_in: number }
+  cachedToken = { token: data.access_token, expiresAt: Date.now() + (data.expires_in - 60) * 1000 }
+  return { token: data.access_token }
+}
+
+/** Google の MP3 は声によって 32〜64kbps に落ちるので、無圧縮で受け取って 128kbps の mp3 にする。 */
+async function requestSpeech(text: string, lang: SpeechLang, rate: number): Promise<Buffer> {
+  const { token, quotaProject } = await getCredentials()
+  const res = await fetch("https://texttospeech.googleapis.com/v1/text:synthesize", {
+    method: "POST",
+    headers: {
+      Authorization: `Bearer ${token}`,
+      "Content-Type": "application/json",
+      ...(quotaProject ? { "x-goog-user-project": quotaProject } : {}),
+    },
+    body: JSON.stringify({
+      input: { text },
+      voice: { languageCode: lang, name: SPEECH_VOICES[lang] },
+      audioConfig: { audioEncoding: "LINEAR16", sampleRateHertz: 24000, speakingRate: rate },
+    }),
+  })
+  if (!res.ok) throw new Error(`Google TTS ${res.status}: ${(await res.text()).slice(0, 300)}`)
+  const { audioContent } = (await res.json()) as { audioContent?: string }
+  if (!audioContent) throw new Error("Google TTS: empty audio")
+  return runFfmpeg(["-i", "pipe:0", "-b:a", "128k", "-f", "mp3", "pipe:1"], Buffer.from(audioContent, "base64"))
+}
+
+export type Speech = { mp3: Buffer; pauses: SpeechPause[] }
+
+/**
+ * 原稿を読み上げる。句読点の無いところで途切れていたら、速さをわずかに変えて作り直す。
+ * どれも途切れたら、途切れの合計が一番短いものを pauses つきで返す。採用するかは呼び出し側が決める。
+ */
+export async function synthesizeSpeech({
+  text,
+  lang = "en-GB",
+  speed = 1,
+  beforeRequest,
+}: {
+  text: string
+  lang?: SpeechLang
+  speed?: number
+  /** API を呼ぶ直前に毎回通す。上限に達していたら throw して止める。 */
+  beforeRequest?: () => Promise<void>
+}): Promise<Speech> {
+  const total = (speech: Speech) => speech.pauses.reduce((sum, p) => sum + p.durationSec, 0)
+  let best: Speech | null = null
+  for (const step of RATE_STEPS) {
+    await beforeRequest?.()
+    const mp3 = await requestSpeech(text, lang, Math.min(2, speed * step))
+    // 日本語は助詞のあとの間が自然なので、途切れの検査は英語だけにかける。
+    const pauses = lang === "ja-JP" ? [] : await findUnnaturalPauses(text, mp3)
+    const speech = { mp3, pauses }
+    if (pauses.length === 0) return speech
+    console.warn("synthesizeSpeech: unnatural pause", { text, step, pauses })
+    if (!best || total(speech) < total(best)) best = speech
+  }
+  return best!
+}
