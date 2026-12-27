@@ -14,14 +14,22 @@ const FRAME = SAMPLE_RATE / 100
 /** 発話の最大音量からこれだけ小さければ無音とみなす。 */
 const SILENCE_DB = -35
 /**
- * 声が本当に止まったところは、最大音量からこの程度までは必ず下がる (実測で -60〜-75dB)。
+ * 短い無音は、最大音量からここまで下がったものだけを途切れとみなす。
  * fifth の th や scrape の p のような弱い子音は -40〜-50dB で止まるので、ここで見分ける。
  */
-const DEEP_SILENCE_DB = -55
+const DEEP_SILENCE_DB = -50
+/** これ以上続く無音は、声のかすかな雑音が残っていて深く下がらなくても途切れとみなす。 */
+const LONG_PAUSE_SEC = 0.2
+/** 話し始めは、この音量が ONSET_FRAMES 続いたところ。声の前の息や雑音を話し始めと取り違えないため。 */
+const ONSET_DB = -30
+const ONSET_FRAMES = 3
 /** これより短い無音は子音の閉鎖 (quick kip の k など、実測で 0.13〜0.14 秒) で自然に出るので見ない。 */
 const MIN_PAUSE_SEC = 0.16
 /** 句読点の位置 (文字数の割合) と無音の位置 (時間の割合) のずれの許容幅。 */
 const PUNCTUATION_TOLERANCE = 0.2
+
+/** 声の前に残す長さ。 */
+const LEAD_SEC = 0.15
 
 export type SpeechPause = { startSec: number; durationSec: number }
 
@@ -53,8 +61,11 @@ export function findPauses(pcm: Buffer): { pauses: SpeechPause[]; startSec: numb
   const peak = Math.max(0, ...frames)
   const threshold = peak * 10 ** (SILENCE_DB / 20)
   const deepThreshold = peak * 10 ** (DEEP_SILENCE_DB / 20)
+  const onsetThreshold = peak * 10 ** (ONSET_DB / 20)
   const loud = frames.map((rms) => rms > threshold)
-  const first = loud.indexOf(true)
+  const onset = frames.findIndex((_, i) =>
+    i + ONSET_FRAMES <= frames.length && frames.slice(i, i + ONSET_FRAMES).every((rms) => rms > onsetThreshold))
+  const first = onset >= 0 ? onset : loud.indexOf(true)
   const last = loud.lastIndexOf(true)
   const pauses: SpeechPause[] = []
   if (first < 0) return { pauses, startSec: 0, endSec: 0 }
@@ -65,7 +76,7 @@ export function findPauses(pcm: Buffer): { pauses: SpeechPause[]; startSec: numb
     } else if (quietFrom >= 0) {
       const durationSec = (i - quietFrom) / 100
       const stopped = frames.slice(quietFrom, i).some((rms) => rms <= deepThreshold)
-      if (durationSec >= MIN_PAUSE_SEC && stopped) pauses.push({ startSec: quietFrom / 100, durationSec })
+      if (durationSec >= LONG_PAUSE_SEC || (durationSec >= MIN_PAUSE_SEC && stopped)) pauses.push({ startSec: quietFrom / 100, durationSec })
       quietFrom = -1
     }
   }
@@ -84,13 +95,17 @@ export function punctuationPositions(script: string): number[] {
   return positions
 }
 
+const decodeAudio = (audio: Buffer) =>
+  runFfmpeg(["-i", "pipe:0", "-ac", "1", "-ar", String(SAMPLE_RATE), "-f", "s16le", "pipe:1"], audio)
+
+/** 声の前にある余分な無音の長さ。弱い子音で始まる語の頭を削らないよう、LEAD_SEC だけ残す。 */
+export async function excessLeadSec(audio: Buffer): Promise<number> {
+  return Math.max(0, findPauses(await decodeAudio(audio)).startSec - LEAD_SEC)
+}
+
 /** 句読点の無いところにある無音。空なら合格。 */
-export async function findUnnaturalPauses(script: string, mp3: Buffer): Promise<SpeechPause[]> {
-  const pcm = await runFfmpeg(
-    ["-i", "pipe:0", "-ac", "1", "-ar", String(SAMPLE_RATE), "-f", "s16le", "pipe:1"],
-    mp3,
-  )
-  const { pauses, startSec, endSec } = findPauses(pcm)
+export async function findUnnaturalPauses(script: string, audio: Buffer): Promise<SpeechPause[]> {
+  const { pauses, startSec, endSec } = findPauses(await decodeAudio(audio))
   const spoken = endSec - startSec - pauses.reduce((sum, p) => sum + p.durationSec, 0)
   const allowed = punctuationPositions(script)
   let silentSoFar = 0

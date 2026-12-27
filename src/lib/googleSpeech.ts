@@ -1,6 +1,6 @@
 import { execFile } from "node:child_process"
 import { promisify } from "node:util"
-import { findUnnaturalPauses, runFfmpeg, type SpeechPause } from "./speechPauses.js"
+import { excessLeadSec, findUnnaturalPauses, runFfmpeg, type SpeechPause } from "./speechPauses.js"
 
 /**
  * googleSpeech.ts
@@ -59,7 +59,8 @@ async function fromGcloud(): Promise<Credentials & { expiresAt: number }> {
   return { token, quotaProject, expiresAt: Date.now() + 3 * 60 * 1000 }
 }
 
-/** Google の MP3 は声によって 32〜64kbps に落ちるので、無圧縮で受け取って 128kbps の mp3 にする。 */
+/** Google の MP3 は声によって 32〜64kbps に落ちるので、無圧縮で受け取って 128kbps の mp3 にする。
+ * 声の前に 0.5 秒以上の無音が付くことがあり、押してから鳴るまでが遅くなるので、余分は切る。 */
 async function requestSpeech(text: string, lang: SpeechLang, rate: number): Promise<Buffer> {
   const { token, quotaProject } = await getCredentials()
   const res = await fetch("https://texttospeech.googleapis.com/v1/text:synthesize", {
@@ -78,7 +79,9 @@ async function requestSpeech(text: string, lang: SpeechLang, rate: number): Prom
   if (!res.ok) throw new Error(`Google TTS ${res.status}: ${(await res.text()).slice(0, 300)}`)
   const { audioContent } = (await res.json()) as { audioContent?: string }
   if (!audioContent) throw new Error("Google TTS: empty audio")
-  return runFfmpeg(["-i", "pipe:0", "-b:a", "128k", "-f", "mp3", "pipe:1"], Buffer.from(audioContent, "base64"))
+  const wav = Buffer.from(audioContent, "base64")
+  const lead = await excessLeadSec(wav)
+  return runFfmpeg(["-i", "pipe:0", "-ss", lead.toFixed(3), "-b:a", "128k", "-f", "mp3", "pipe:1"], wav)
 }
 
 export type Speech = { mp3: Buffer; pauses: SpeechPause[] }
