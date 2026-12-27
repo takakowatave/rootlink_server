@@ -3,7 +3,7 @@
  *   npx tsx scripts/make-speech.ts <一覧.tsv> <出力フォルダ> [上限の文字数 (既定 100000)]
  * 一覧は 1 行に「ファイル名<タブ>文」。gcloud にログイン済みで、ffmpeg があること。
  * 保存済みのファイルは飛ばすので、途中で止まっても同じコマンドで続きから作れる。
- * 途切れが直らなかった文は mp3 を保存せず、rejected.tsv に書き出す。
+ * 途切れが直らなかった文は rejected/ に分けて保存し、rejected.tsv に書き出す。
  */
 import { existsSync } from "node:fs"
 import { mkdir, readFile, writeFile } from "node:fs/promises"
@@ -22,7 +22,8 @@ const rows = (await readFile(listPath, "utf8")).split(/\r?\n/).filter(Boolean).m
 })
 if (new Set(rows.map((row) => row.file)).size !== rows.length) throw new Error("ファイル名が重なっている")
 
-await mkdir(outDir, { recursive: true })
+const rejectedDir = join(outDir, "rejected")
+await mkdir(rejectedDir, { recursive: true })
 const queue = rows.filter(({ file }) => !existsSync(join(outDir, file)))
 const skipped = rows.length - queue.length
 let chars = 0
@@ -39,8 +40,10 @@ async function worker() {
         chars += text.length
       },
     })
-    if (pauses.length > 0) rejected.push(`${file}\t${text}\t${pauses.map((p) => p.durationSec).join(",")}`)
-    else {
+    if (pauses.length > 0) {
+      await writeFile(join(rejectedDir, file), mp3)
+      rejected.push(`${file}\t${text}\t${pauses.map((p) => `${p.startSec}+${p.durationSec}`).join(",")}`)
+    } else {
       await writeFile(join(outDir, file), mp3)
       saved++
     }
