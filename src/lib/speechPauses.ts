@@ -31,6 +31,8 @@ const PUNCTUATION_TOLERANCE = 0.2
 
 /** 声の前に残す長さ。 */
 const LEAD_SEC = 0.15
+/** 声の後に残す長さ。 */
+const TAIL_KEEP_SEC = 0.25
 
 /** 最後の 20ms の最大音量が、全体の最大のこの割合を超えていたら、声が消える前に終わっている。 */
 const CUT_END_RATIO = 0.05
@@ -103,9 +105,10 @@ export function punctuationPositions(script: string): number[] {
 const decodeAudio = (audio: Buffer) =>
   runFfmpeg(["-i", "pipe:0", "-ac", "1", "-ar", String(SAMPLE_RATE), "-f", "s16le", "pipe:1"], audio)
 
-/** 声の前にある余分な無音の長さ。弱い子音で始まる語の頭を削らないよう、LEAD_SEC だけ残す。 */
-export async function excessLeadSec(audio: Buffer): Promise<number> {
-  return Math.max(0, findPauses(await decodeAudio(audio)).startSec - LEAD_SEC)
+/** 前後の余分な無音を除いて残す範囲。語の頭と、弱く消えていく語尾は残す。 */
+export async function speechRange(audio: Buffer): Promise<{ fromSec: number; toSec: number }> {
+  const { startSec, endSec } = findPauses(await decodeAudio(audio))
+  return { fromSec: Math.max(0, startSec - LEAD_SEC), toSec: endSec + TAIL_KEEP_SEC }
 }
 
 /** 声が消える前に音声が終わっているか。無音を足す前の音声に使う。 */

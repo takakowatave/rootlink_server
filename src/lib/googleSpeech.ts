@@ -1,6 +1,6 @@
 import { execFile } from "node:child_process"
 import { promisify } from "node:util"
-import { endsAbruptly, excessLeadSec, findUnnaturalPauses, runFfmpeg, type SpeechPause } from "./speechPauses.js"
+import { endsAbruptly, findUnnaturalPauses, runFfmpeg, speechRange, type SpeechPause } from "./speechPauses.js"
 
 /**
  * googleSpeech.ts
@@ -27,6 +27,12 @@ const TAIL_SEC = 0.1
  * 同じ条件だと同じ音声が返ることもあるので、聞き分けられないほど速さを変えて作り直す。
  */
 const RATE_STEPS = [1, 0.98, 1.02, 0.96]
+
+/**
+ * 作り直しのときに原稿の後ろへ付ける間のタグ。読み上げられず、語尾が切れなくなる
+ * (何度作っても切れた4文で、付けると 20 回中 0 回)。
+ */
+const END_PAUSE_TAG = " [pause short]"
 
 /** 見出しの記号を、声に出せる形に直す。someone/something は or でつなぎ、(number) のような補足は読まない。 */
 export function speakableHeadword(phrase: string): string {
@@ -65,7 +71,7 @@ async function fromGcloud(): Promise<Credentials & { expiresAt: number }> {
 
 /** Google の MP3 は声によって 32〜64kbps に落ちるので、無圧縮で受け取って 128kbps の mp3 にする。
  * 声の前に 0.5 秒以上の無音が付くことがあり、押してから鳴るまでが遅くなるので、余分は切る。 */
-async function requestSpeech(text: string, lang: SpeechLang, rate: number): Promise<{ mp3: Buffer; cutEnd: boolean }> {
+async function requestSpeech(text: string, lang: SpeechLang, rate: number, endPause: boolean): Promise<{ mp3: Buffer; cutEnd: boolean }> {
   const { token, quotaProject } = await getCredentials()
   const res = await fetch("https://texttospeech.googleapis.com/v1/text:synthesize", {
     method: "POST",
@@ -75,7 +81,7 @@ async function requestSpeech(text: string, lang: SpeechLang, rate: number): Prom
       ...(quotaProject ? { "x-goog-user-project": quotaProject } : {}),
     },
     body: JSON.stringify({
-      input: { text },
+      input: endPause ? { markup: text + END_PAUSE_TAG } : { text },
       voice: { languageCode: lang, name: SPEECH_VOICES[lang] },
       audioConfig: { audioEncoding: "LINEAR16", sampleRateHertz: 24000, speakingRate: rate },
     }),
@@ -84,9 +90,12 @@ async function requestSpeech(text: string, lang: SpeechLang, rate: number): Prom
   const { audioContent } = (await res.json()) as { audioContent?: string }
   if (!audioContent) throw new Error("Google TTS: empty audio")
   const wav = Buffer.from(audioContent, "base64")
-  const [lead, cutEnd] = await Promise.all([excessLeadSec(wav), endsAbruptly(wav)])
+  const [range, cutEnd] = await Promise.all([speechRange(wav), endsAbruptly(wav)])
   const mp3 = await runFfmpeg(
-    ["-i", "pipe:0", "-ss", lead.toFixed(3), "-af", `apad=pad_dur=${TAIL_SEC}`, "-b:a", "128k", "-f", "mp3", "pipe:1"],
+    [
+      "-i", "pipe:0", "-ss", range.fromSec.toFixed(3), "-to", range.toSec.toFixed(3),
+      "-af", `apad=pad_dur=${TAIL_SEC}`, "-b:a", "128k", "-f", "mp3", "pipe:1",
+    ],
     wav,
   )
   return { mp3, cutEnd }
@@ -113,9 +122,9 @@ export async function synthesizeSpeech({
   // 語尾の切れは、一番短い途切れと同じくらい悪いとみなす。
   const badness = (speech: Speech) => speech.pauses.reduce((sum, p) => sum + p.durationSec, speech.cutEnd ? 0.16 : 0)
   let best: Speech | null = null
-  for (const step of RATE_STEPS) {
+  for (const [attempt, step] of RATE_STEPS.entries()) {
     await beforeRequest?.()
-    const { mp3, cutEnd } = await requestSpeech(text, lang, Math.min(2, speed * step))
+    const { mp3, cutEnd } = await requestSpeech(text, lang, Math.min(2, speed * step), attempt > 0 && lang !== "ja-JP")
     // 日本語は助詞のあとの間が自然なので、途切れの検査は英語だけにかける。
     const pauses = lang === "ja-JP" ? [] : await findUnnaturalPauses(text, mp3)
     const speech = { mp3, pauses, cutEnd }
