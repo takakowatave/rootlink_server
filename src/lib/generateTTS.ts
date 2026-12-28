@@ -189,14 +189,14 @@ type RunTTSArgs = {
 
 async function runTTS({ input, bucket, storagePath, audioPath, lang, speed, allowPauses }: RunTTSArgs): Promise<string | null> {
   try {
-    const { mp3: audioBuffer, pauses } = await synthesizeSpeech({
+    const { mp3: audioBuffer, pauses, cutEnd } = await synthesizeSpeech({
       text: input,
       lang,
       speed,
       beforeRequest: reserveMonthlySpeechRequest,
     })
-    if (pauses.length > 0 && !allowPauses) {
-      console.error("generateTTS: rejected (unnatural pause)", audioPath, pauses)
+    if ((pauses.length > 0 || cutEnd) && !allowPauses) {
+      console.error("generateTTS: rejected (unnatural pause or cut end)", audioPath, { pauses, cutEnd })
       return null
     }
 

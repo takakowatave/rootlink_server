@@ -6,6 +6,7 @@ import { spawn } from "node:child_process"
  * 句読点の無いところで声が途切れた音声を見つける。
  * mp3 を ffmpeg で PCM に戻し、10ms ごとの音量から無音区間を拾い、
  * 句読点のあるべき位置の近くにあるものだけを自然な間として許す。
+ * 声が消える前に終わっている (語尾が切れた) 音声も見つける。
  */
 
 const SAMPLE_RATE = 16000
@@ -30,6 +31,10 @@ const PUNCTUATION_TOLERANCE = 0.2
 
 /** 声の前に残す長さ。 */
 const LEAD_SEC = 0.15
+
+/** 最後の 20ms の最大音量が、全体の最大のこの割合を超えていたら、声が消える前に終わっている。 */
+const CUT_END_RATIO = 0.05
+const CUT_END_SAMPLES = SAMPLE_RATE / 50
 
 export type SpeechPause = { startSec: number; durationSec: number }
 
@@ -101,6 +106,20 @@ const decodeAudio = (audio: Buffer) =>
 /** 声の前にある余分な無音の長さ。弱い子音で始まる語の頭を削らないよう、LEAD_SEC だけ残す。 */
 export async function excessLeadSec(audio: Buffer): Promise<number> {
   return Math.max(0, findPauses(await decodeAudio(audio)).startSec - LEAD_SEC)
+}
+
+/** 声が消える前に音声が終わっているか。無音を足す前の音声に使う。 */
+export async function endsAbruptly(audio: Buffer): Promise<boolean> {
+  const pcm = await decodeAudio(audio)
+  const samples = Math.floor(pcm.length / 2)
+  let peak = 0
+  let endPeak = 0
+  for (let i = 0; i < samples; i++) {
+    const level = Math.abs(pcm.readInt16LE(i * 2))
+    peak = Math.max(peak, level)
+    if (i >= samples - CUT_END_SAMPLES) endPeak = Math.max(endPeak, level)
+  }
+  return endPeak > peak * CUT_END_RATIO
 }
 
 /** 句読点の無いところにある無音。空なら合格。 */

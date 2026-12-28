@@ -1,9 +1,9 @@
 /**
- * 一覧の文をまとめて本番と同じ声で読み上げ、途切れを検査して mp3 に保存する。DB と Storage には触らない。
+ * 一覧の文をまとめて本番と同じ声で読み上げ、途切れと語尾の切れを検査して mp3 に保存する。DB と Storage には触らない。
  *   npx tsx scripts/make-speech.ts <一覧.tsv> <出力フォルダ> [上限の文字数 (既定 100000)]
  * 一覧は 1 行に「ファイル名<タブ>文」。gcloud にログイン済みで、ffmpeg があること。
  * 保存済みのファイルは飛ばすので、途中で止まっても同じコマンドで続きから作れる。
- * 途切れが直らなかった文は rejected/ に分けて保存し、rejected.tsv に書き出す。
+ * どちらかが直らなかった文は rejected/ に分けて保存し、rejected.tsv に書き出す。
  */
 import { existsSync } from "node:fs"
 import { mkdir, readFile, writeFile } from "node:fs/promises"
@@ -33,16 +33,16 @@ const rejected: string[] = []
 async function worker() {
   for (let row = queue.shift(); row; row = queue.shift()) {
     const { file, text } = row
-    const { mp3, pauses } = await synthesizeSpeech({
+    const { mp3, pauses, cutEnd } = await synthesizeSpeech({
       text,
       beforeRequest: async () => {
         if (chars + text.length > charLimit) throw new Error(`上限の ${charLimit} 字に達したので止めた`)
         chars += text.length
       },
     })
-    if (pauses.length > 0) {
+    if (pauses.length > 0 || cutEnd) {
       await writeFile(join(rejectedDir, file), mp3)
-      rejected.push(`${file}\t${text}\t${pauses.map((p) => `${p.startSec}+${p.durationSec}`).join(",")}`)
+      rejected.push(`${file}\t${text}\t${[...pauses.map((p) => `${p.startSec}+${p.durationSec}`), ...(cutEnd ? ["語尾"] : [])].join(",")}`)
     } else {
       await writeFile(join(outDir, file), mp3)
       saved++
@@ -52,6 +52,6 @@ async function worker() {
 
 const results = await Promise.allSettled(Array.from({ length: 6 }, worker))
 await writeFile(join(outDir, "rejected.tsv"), rejected.map((line) => `${line}\n`).join(""))
-console.log(`保存 ${saved} / 作成済み ${skipped} / 途切れで不合格 ${rejected.length} / 使った文字 ${chars}`)
+console.log(`保存 ${saved} / 作成済み ${skipped} / 検査で不合格 ${rejected.length} / 使った文字 ${chars}`)
 const failure = results.find((result) => result.status === "rejected")
 if (failure) throw failure.reason

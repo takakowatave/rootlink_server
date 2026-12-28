@@ -1,13 +1,14 @@
 import { execFile } from "node:child_process"
 import { promisify } from "node:util"
-import { excessLeadSec, findUnnaturalPauses, runFfmpeg, type SpeechPause } from "./speechPauses.js"
+import { endsAbruptly, excessLeadSec, findUnnaturalPauses, runFfmpeg, type SpeechPause } from "./speechPauses.js"
 
 /**
  * googleSpeech.ts
  *
  * Google Cloud Text-to-Speech の Chirp 3 HD で読み上げ音声を作る。
  * 2027-01-06 に止まる gpt-4o-mini-tts の後継。声は聴き比べで選んだ Callirrhoe に全言語でそろえる。
- * 同じ文でも作るたびに少し変わり、まれに文の途中で途切れるので、毎回検査して途切れたら作り直す。
+ * 同じ文でも作るたびに少し変わり、まれに文の途中で途切れたり、声が消える前に終わったりするので、
+ * 毎回検査して、だめなら作り直す。
  */
 
 export type SpeechLang = "en-GB" | "en-US" | "ja-JP"
@@ -18,8 +19,11 @@ export const SPEECH_VOICES: Record<SpeechLang, string> = {
   "ja-JP": "ja-JP-Chirp3-HD-Callirrhoe",
 }
 
+/** 声の終わりに足す無音。再生の終わりで語尾が詰まって聞こえないようにする。 */
+const TAIL_SEC = 0.1
+
 /**
- * 途切れが見つかったときに試す速さの倍率。
+ * 途切れや語尾の切れが見つかったときに試す速さの倍率。
  * 同じ条件だと同じ音声が返ることもあるので、聞き分けられないほど速さを変えて作り直す。
  */
 const RATE_STEPS = [1, 0.98, 1.02, 0.96]
@@ -61,7 +65,7 @@ async function fromGcloud(): Promise<Credentials & { expiresAt: number }> {
 
 /** Google の MP3 は声によって 32〜64kbps に落ちるので、無圧縮で受け取って 128kbps の mp3 にする。
  * 声の前に 0.5 秒以上の無音が付くことがあり、押してから鳴るまでが遅くなるので、余分は切る。 */
-async function requestSpeech(text: string, lang: SpeechLang, rate: number): Promise<Buffer> {
+async function requestSpeech(text: string, lang: SpeechLang, rate: number): Promise<{ mp3: Buffer; cutEnd: boolean }> {
   const { token, quotaProject } = await getCredentials()
   const res = await fetch("https://texttospeech.googleapis.com/v1/text:synthesize", {
     method: "POST",
@@ -80,15 +84,19 @@ async function requestSpeech(text: string, lang: SpeechLang, rate: number): Prom
   const { audioContent } = (await res.json()) as { audioContent?: string }
   if (!audioContent) throw new Error("Google TTS: empty audio")
   const wav = Buffer.from(audioContent, "base64")
-  const lead = await excessLeadSec(wav)
-  return runFfmpeg(["-i", "pipe:0", "-ss", lead.toFixed(3), "-b:a", "128k", "-f", "mp3", "pipe:1"], wav)
+  const [lead, cutEnd] = await Promise.all([excessLeadSec(wav), endsAbruptly(wav)])
+  const mp3 = await runFfmpeg(
+    ["-i", "pipe:0", "-ss", lead.toFixed(3), "-af", `apad=pad_dur=${TAIL_SEC}`, "-b:a", "128k", "-f", "mp3", "pipe:1"],
+    wav,
+  )
+  return { mp3, cutEnd }
 }
 
-export type Speech = { mp3: Buffer; pauses: SpeechPause[] }
+export type Speech = { mp3: Buffer; pauses: SpeechPause[]; cutEnd: boolean }
 
 /**
- * 原稿を読み上げる。句読点の無いところで途切れていたら、速さをわずかに変えて作り直す。
- * どれも途切れたら、途切れの合計が一番短いものを pauses つきで返す。採用するかは呼び出し側が決める。
+ * 原稿を読み上げる。句読点の無いところで途切れるか、声が消える前に終わっていたら、速さをわずかに変えて作り直す。
+ * どれもだめなら、途切れの合計が一番短いものを pauses と cutEnd つきで返す。採用するかは呼び出し側が決める。
  */
 export async function synthesizeSpeech({
   text,
@@ -102,17 +110,18 @@ export async function synthesizeSpeech({
   /** API を呼ぶ直前に毎回通す。上限に達していたら throw して止める。 */
   beforeRequest?: () => Promise<void>
 }): Promise<Speech> {
-  const total = (speech: Speech) => speech.pauses.reduce((sum, p) => sum + p.durationSec, 0)
+  // 語尾の切れは、一番短い途切れと同じくらい悪いとみなす。
+  const badness = (speech: Speech) => speech.pauses.reduce((sum, p) => sum + p.durationSec, speech.cutEnd ? 0.16 : 0)
   let best: Speech | null = null
   for (const step of RATE_STEPS) {
     await beforeRequest?.()
-    const mp3 = await requestSpeech(text, lang, Math.min(2, speed * step))
+    const { mp3, cutEnd } = await requestSpeech(text, lang, Math.min(2, speed * step))
     // 日本語は助詞のあとの間が自然なので、途切れの検査は英語だけにかける。
     const pauses = lang === "ja-JP" ? [] : await findUnnaturalPauses(text, mp3)
-    const speech = { mp3, pauses }
-    if (pauses.length === 0) return speech
-    console.warn("synthesizeSpeech: unnatural pause", { text, step, pauses })
-    if (!best || total(speech) < total(best)) best = speech
+    const speech = { mp3, pauses, cutEnd }
+    if (pauses.length === 0 && !cutEnd) return speech
+    console.warn("synthesizeSpeech: retry", { text, step, pauses, cutEnd })
+    if (!best || badness(speech) < badness(best)) best = speech
   }
   return best!
 }
