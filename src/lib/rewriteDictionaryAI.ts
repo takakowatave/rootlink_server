@@ -14,6 +14,7 @@
 
 import type { NormalizedDictionary } from "./normalizeDictionary.js"
 import type { RewrittenDictionary } from "./rewriteDictionary.js"
+import { textModelParams } from "./openaiModels.js"
 
 // AI が返す日本語 sense データ。
 export type AISenseTranslation = {
@@ -102,9 +103,6 @@ type OpenAIEtymologyResponse = {
 
 const OPENAI_API_URL =
   process.env.OPENAI_API_URL ?? "https://api.openai.com/v1/chat/completions"
-
-const OPENAI_MODEL =
-  process.env.OPENAI_TEXT_MODEL ?? process.env.OPENAI_MODEL ?? "gpt-4.1-mini"
 
 const CHUNK_SIZE = 12
 
@@ -386,9 +384,8 @@ async function postOpenAI(
       Authorization: `Bearer ${process.env.OPENAI_API_KEY}`,
     },
     body: JSON.stringify({
-      model: OPENAI_MODEL,
+      ...textModelParams(0.3),
       messages,
-      temperature: 0.3,
     }),
   })
 

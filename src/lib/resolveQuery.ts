@@ -20,6 +20,7 @@ import {
   OxfordBudgetExceededError,
 } from "./oxfordGuard.js"
 import { updateDictionaryCachePayload, AUDIO_PRESERVED_KEYS } from "./dictionaryCache.js"
+import { textModelParams } from "./openaiModels.js"
 
 /**
  * resolveQuery.ts
@@ -41,8 +42,6 @@ type SuggestCache = Map<string, string | null>
 const BASE_URL = "https://od-api.oxforddictionaries.com/api/v2"
 const OPENAI_API_URL =
   process.env.OPENAI_API_URL ?? "https://api.openai.com/v1/chat/completions"
-const OPENAI_MODEL =
-  process.env.OPENAI_TEXT_MODEL ?? process.env.OPENAI_MODEL ?? "gpt-4.1-mini"
 
 type DictionaryCacheRow = {
   payload?: unknown
@@ -112,7 +111,7 @@ async function correctSpelling(word: string): Promise<string | null> {
       Authorization: `Bearer ${process.env.OPENAI_API_KEY}`,
     },
     body: JSON.stringify({
-      model: OPENAI_MODEL,
+      ...textModelParams(0),
       messages: [
         {
           role: "system",
@@ -122,7 +121,6 @@ async function correctSpelling(word: string): Promise<string | null> {
         { role: "user", content: word },
       ],
       response_format: { type: "json_object" },
-      temperature: 0,
     }),
   })
 

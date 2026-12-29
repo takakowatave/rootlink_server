@@ -1,4 +1,5 @@
 import type { NormalizedDictionary, NormalizedSenseGroup, NormalizedSense } from "./normalizeDictionary.js"
+import { textModelParams } from "./openaiModels.js"
 
 const MAX_SENSES_PER_POS = 6
 
@@ -60,8 +61,7 @@ Respond with ONLY valid JSON: {"senseIds": ["id1", "id2", "id3", "id4", "id5", "
         Authorization: `Bearer ${process.env.OPENAI_API_KEY}`,
       },
       body: JSON.stringify({
-        model: process.env.OPENAI_MODEL ?? "gpt-4.1-mini",
-        temperature: 0.1,
+        ...textModelParams(0.1),
         response_format: { type: "json_object" },
         messages: [
           {
