@@ -61,6 +61,28 @@ export async function generatePhraseTTS(
 }
 
 /**
+ * 表現カードの 2 つ目以降の例文 (extra_examples / 2 つ目以降の意味の例文) の mp3 を作る。
+ * ファイル名は原稿の hash なので、例文を書き換えたら次に押されたときに新しい音声になる。
+ * 既存があればスキップ。
+ */
+export async function generatePhraseExampleTTSByText(
+  textHash: string,
+  exampleText: string,
+): Promise<string | null> {
+  const storagePath = `example_${textHash}.mp3`
+  const audioPath = `${PHRASE_BUCKET}/${storagePath}`
+
+  return withInFlight(audioPath, () =>
+    runTTS({
+      input: exampleText,
+      bucket: PHRASE_BUCKET,
+      storagePath,
+      audioPath,
+    }),
+  )
+}
+
+/**
  * 単語の sense 例文の mp3 を legacy パス (`example_${senseId}.mp3`) に生成する。
  * cache sense.example を読み上げるとき専用。既存があればスキップ。
  *
