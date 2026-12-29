@@ -10,6 +10,7 @@ import { getSupabase } from "./lib/supabase.js";
 import {
   generateTTS,
   generatePhraseTTS,
+  generatePhraseExampleTTSByText,
   generatePhraseHeadwordTTS,
   generateWordExampleTTS,
   generateWordExampleTTSByText,
@@ -559,9 +560,33 @@ app.post("/audio/narration", async (c) => {
   }
 })
 
+type PhraseExampleSource = {
+  example_en: string | null
+  senses: { sense_id?: string; example_en?: string | null }[] | null
+  extra_examples: { en?: string | null }[] | null
+}
+
+/**
+ * 1 つ目以外の例文が指定されていれば、その文を DB の行から取り出す。
+ * 1 つ目の例文 (audio_path に音声があるもの) を指しているときは null。
+ */
+function pickOtherPhraseExample(card: PhraseExampleSource, extraIndex: unknown, senseId: unknown): { text: string } | null {
+  if (extraIndex !== undefined) {
+    const extra = typeof extraIndex === "number" ? card.extra_examples?.[extraIndex] : undefined
+    return { text: extra?.en?.trim() ?? "" }
+  }
+  if (typeof senseId !== "string") return null
+  const text = card.senses?.find((sense) => sense.sense_id === senseId)?.example_en?.trim()
+  return text && text !== card.example_en?.trim() ? { text } : null
+}
+
 /* =========================
  * 5b. Audio for phrase example (TTS on demand)
- * ========================= */
+ * =========================
+ * - phrase_card_id だけなら 1 つ目の例文
+ * - sense_id を足すとその意味の例文、extra_index を足すと extra_examples のその番目の例文
+ * - 読ませる文は必ず DB から引く (任意テキスト TTS 経路を作らない)
+ */
 app.post("/audio/phrase", async (c) => {
   try {
     const body = await c.req.json()
@@ -576,12 +601,28 @@ app.post("/audio/phrase", async (c) => {
 
     const { data: card } = await supabase
       .from("phrase_cards")
-      .select("id, example_en, audio_path")
+      .select("id, example_en, audio_path, senses, extra_examples")
       .eq("id", phraseCardId)
       .maybeSingle()
 
     if (!card) {
       return c.json({ ok: false, reason: "NOT_FOUND" }, 404)
+    }
+
+    const other = pickOtherPhraseExample(card as PhraseExampleSource, body.extra_index, body.sense_id)
+    if (other) {
+      if (!other.text) return c.json({ ok: false, reason: "NO_EXAMPLE" }, 400)
+      const textHash = hashExampleText(other.text)
+      const storagePath = `example_${textHash}.mp3`
+      if (!(await storageObjectExists("phrase-audio", storagePath))) {
+        const decision = await reserveTtsCall("word_example", textHash)
+        if (!decision.ok) return c.json({ ok: false, reason: decision.reason }, 429)
+        if (!(await generatePhraseExampleTTSByText(textHash, other.text))) {
+          await recordTtsFailure(textHash, "PHRASE_EXAMPLE_TTS_FAILED")
+          return c.json({ ok: false, reason: "TTS_FAILED" }, 500)
+        }
+      }
+      return c.json({ ok: true, audioUrl: `${supabaseUrl}/storage/v1/object/public/phrase-audio/${storagePath}` })
     }
 
     if (card.audio_path) {
