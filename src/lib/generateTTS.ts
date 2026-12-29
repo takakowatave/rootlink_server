@@ -1,102 +1,21 @@
 import { getSupabase } from "./supabase.js"
+import { speakableHeadword, synthesizeSpeech, type SpeechLang } from "./googleSpeech.js"
+import { reserveMonthlySpeechRequest } from "./ttsBudget.js"
 
 const WORD_BUCKET = "word-audio"
 const PHRASE_BUCKET = "phrase-audio"
 
-const GENERIC_WORD_INSTRUCTIONS = (word: string) =>
-  `Say only the English word '${word}' in a natural British accent. Speak as one continuous word. Never spell out any letter. Do not say any other word.`
-
 /**
- * 例文および短いフレーズ（ピリオドのない断片を含む）の読み上げ用 instructions。
- *
- * 2026-11-12 修正: "a ferocious beast" のようにピリオドのない短いフレーズで、
- * 冠詞 a がアルファベット読み（/eɪ/）されていた。原因は旧 instructions が
- * 「文として読む」としか指定しておらず、機能語の弱形を指定していなかったこと。
- * 対策として、断片でも自然な発話として読むこと、機能語を弱く読むこと、
- * アルファベット読み禁止を明記する。
- */
-const SENTENCE_TTS_INSTRUCTIONS = [
-  "This is an example sentence or a short phrase from an English vocabulary book. It may be a fragment without a period.",
-  "Read it as a connected, natural utterance — not as a list of words or letters.",
-  "Pronounce function words in their weak forms: a as /ə/, an as /ən/, the as /ðə/, and also keep to, of, for, and and unstressed.",
-  "Never pronounce the article 'a' or any single-letter word as a letter of the alphabet. Never spell out any word.",
-  "Use a natural, clear British English accent with natural intonation and pacing.",
-].join(" ")
-
-/**
- * IPA から発音 instructions を gpt-4o-mini で1文生成する。
- *
- * 2026-09-16 事故: 旧プロンプトが「rhymes with 'writer'」のように
- * 別の単語を例示させていたため、gpt-4o-mini-tts がその単語を読み上げてしまった。
- * 対策として instruction 中に絶対に他の単語を出さないルールに変更する。
- * 情報として渡すのは強勢の位置だけ。
- */
-export async function generateTTSInstructions(word: string, ipa: string): Promise<string> {
-  const apiKey = process.env.OPENAI_API_KEY
-  if (!apiKey) return GENERIC_WORD_INSTRUCTIONS(word)
-
-  const system = [
-    "You write a pronunciation instruction for an English text-to-speech engine.",
-    "Given an English word and its British IPA, produce ONE sentence (under 40 words) telling the TTS how to pronounce it.",
-    "STRICT RULES:",
-    "- The instruction MUST refer only to the given word. NEVER mention, quote, spell, respell, hint at, or rhyme with any other word.",
-    "- NEVER include IPA, phonetic respellings, or invented spellings (never write things like 'di-SIGH-fuh', 'kay-oss', or 'rhymes with X').",
-    "- You may state which syllable is stressed (e.g. 'stress on the second syllable') and describe the vowel abstractly (e.g. 'a long \"ee\" sound', 'a short \"a\" sound') but never by comparison to another word.",
-    "- Begin the sentence with: Say only the English word '<the given word>'",
-    "- End the sentence with: British accent. Speak as one continuous word. Never spell out any letter. Do not say any other word.",
-    "Output ONLY the instruction sentence, no quotes, no preamble.",
-    "",
-    "Example:",
-    "Word: decipher  IPA: /dɪˈsʌɪfə/",
-    "→ Say only the English word 'decipher' with stress on the second syllable and a long \"eye\" sound in the middle. British accent. Speak as one continuous word. Never spell out any letter. Do not say any other word.",
-  ].join("\n")
-
-  try {
-    const res = await fetch("https://api.openai.com/v1/chat/completions", {
-      method: "POST",
-      headers: { Authorization: `Bearer ${apiKey}`, "Content-Type": "application/json" },
-      body: JSON.stringify({
-        model: "gpt-4o-mini",
-        temperature: 0,
-        messages: [
-          { role: "system", content: system },
-          { role: "user", content: `Word: ${word}  IPA: /${ipa}/` },
-        ],
-      }),
-    })
-    if (!res.ok) {
-      console.error("generateTTSInstructions: OpenAI error", await res.text())
-      return GENERIC_WORD_INSTRUCTIONS(word)
-    }
-    const data = await res.json() as { choices?: { message?: { content?: string } }[] }
-    const content = data.choices?.[0]?.message?.content?.trim()
-    if (!content) return GENERIC_WORD_INSTRUCTIONS(word)
-
-    // 安全網: 出力に "Say only the English word '<word>'" が含まれていなければ generic に落とす。
-    // AI が指示を無視して他語を混ぜてくるパターンに対する最終ガード。
-    if (!content.toLowerCase().includes(`say only the english word '${word.toLowerCase()}'`)) {
-      console.warn("generateTTSInstructions: safety fallback (missing prefix)", word, content)
-      return GENERIC_WORD_INSTRUCTIONS(word)
-    }
-    return content
-  } catch (err) {
-    console.error("generateTTSInstructions: unexpected error", err)
-    return GENERIC_WORD_INSTRUCTIONS(word)
-  }
-}
-
-/**
- * headword の mp3 を OpenAI TTS で生成し、Supabase Storage に保存する。
+ * headword の mp3 を生成し、Supabase Storage に保存する。
  * 成功時は audioPath（例: "word-audio/agree.mp3"）を返す。
  * 失敗時は null を返す（辞書表示は落とさない）。
- * instructions が渡されればそれを使う。
  *
  * 2026-09-16 事故対策:
  * - 既にストレージに mp3 があれば再生成せずそのパスを返す（上書き禁止）
  * - 並列で同じ単語が来た場合は同じ Promise を共有する（二重生成防止）
  * - upload は upsert:false（race で通り抜けた側も既存を潰さない）
  */
-export async function generateTTS(word: string, instructions?: string): Promise<string | null> {
+export async function generateTTS(word: string): Promise<string | null> {
   const storagePath = `${word}.mp3`
   const audioPath = `${WORD_BUCKET}/${storagePath}`
 
@@ -108,7 +27,6 @@ export async function generateTTS(word: string, instructions?: string): Promise<
   return withInFlight(audioPath, () =>
     runTTS({
       input: word,
-      instructions: instructions || GENERIC_WORD_INSTRUCTIONS(word),
       bucket: WORD_BUCKET,
       storagePath,
       audioPath,
@@ -117,7 +35,7 @@ export async function generateTTS(word: string, instructions?: string): Promise<
 }
 
 /**
- * example 文の mp3 を OpenAI TTS で生成し phrase-audio bucket に保存する。
+ * example 文の mp3 を生成し phrase-audio bucket に保存する。
  * ファイル名は phrase_card_id 固定。既存があればスキップ。
  */
 export async function generatePhraseTTS(
@@ -135,7 +53,6 @@ export async function generatePhraseTTS(
   return withInFlight(audioPath, () =>
     runTTS({
       input: exampleText,
-      instructions: SENTENCE_TTS_INSTRUCTIONS,
       bucket: PHRASE_BUCKET,
       storagePath,
       audioPath,
@@ -165,7 +82,6 @@ export async function generateWordExampleTTS(
   return withInFlight(audioPath, () =>
     runTTS({
       input: exampleText,
-      instructions: SENTENCE_TTS_INSTRUCTIONS,
       bucket: WORD_BUCKET,
       storagePath,
       audioPath,
@@ -193,7 +109,6 @@ export async function generateWordExampleTTSByText(
   return withInFlight(audioPath, () =>
     runTTS({
       input: exampleText,
-      instructions: SENTENCE_TTS_INSTRUCTIONS,
       bucket: WORD_BUCKET,
       storagePath,
       audioPath,
@@ -204,15 +119,14 @@ export async function generateWordExampleTTSByText(
 /**
  * Cuppa English 長尺動画用のナレーション mp3 を生成する。
  * word-audio bucket を共有し、ファイル名は `narration_${textHash}.mp3`。
- * textHash は呼び出し側で (voice + instructions + text) から作る想定。
- * 既存があればスキップ (同じ voice + 指示 + 原稿なら再利用)。
+ * textHash は呼び出し側で (声 + 速さ + 原稿) から作る想定。
+ * 既存があればスキップ。
  */
 export async function generateNarrationTTS(
   textHash: string,
   text: string,
-  voice: string,
-  instructions: string,
-  speed?: number,
+  lang: SpeechLang,
+  speed: number,
 ): Promise<string | null> {
   const storagePath = `narration_${textHash}.mp3`
   const audioPath = `${WORD_BUCKET}/${storagePath}`
@@ -225,12 +139,12 @@ export async function generateNarrationTTS(
   return withInFlight(audioPath, () =>
     runTTS({
       input: text,
-      instructions,
       bucket: WORD_BUCKET,
       storagePath,
       audioPath,
-      voice,
+      lang,
       speed,
+      allowPauses: true,
     }),
   )
 }
@@ -253,8 +167,7 @@ export async function generatePhraseHeadwordTTS(
 
   return withInFlight(audioPath, () =>
     runTTS({
-      input: phraseText,
-      instructions: SENTENCE_TTS_INSTRUCTIONS,
+      input: speakableHeadword(phraseText),
       bucket: PHRASE_BUCKET,
       storagePath,
       audioPath,
@@ -264,48 +177,28 @@ export async function generatePhraseHeadwordTTS(
 
 type RunTTSArgs = {
   input: string
-  instructions: string
   bucket: string
   storagePath: string
   audioPath: string
-  /** 省略時は shimmer (既存の word/phrase 音声の既定値を維持)。 */
-  voice?: string
-  /** 省略時は gpt-4o-mini-tts。tts-1 / tts-1-hd も指定可。 */
-  model?: string
-  /** 0.25〜4.0。省略時 1.0 (API default)。 */
+  /** 省略時はイギリス英語。 */
+  lang?: SpeechLang
   speed?: number
+  /** ナレーションは管理者が聴いて選ぶので、間が残っても一番短いものを返す。学習用の音声では使わない。 */
+  allowPauses?: boolean
 }
 
-async function runTTS({ input, instructions, bucket, storagePath, audioPath, voice, model, speed }: RunTTSArgs): Promise<string | null> {
+async function runTTS({ input, bucket, storagePath, audioPath, lang, speed, allowPauses }: RunTTSArgs): Promise<string | null> {
   try {
-    const apiKey = process.env.OPENAI_API_KEY
-    if (!apiKey) {
-      console.warn("generateTTS: OPENAI_API_KEY not set")
-      return null
-    }
-
-    const ttsRes = await fetch("https://api.openai.com/v1/audio/speech", {
-      method: "POST",
-      headers: {
-        Authorization: `Bearer ${apiKey}`,
-        "Content-Type": "application/json",
-      },
-      body: JSON.stringify({
-        model: model ?? "gpt-4o-mini-tts",
-        input,
-        voice: voice ?? "shimmer",
-        instructions,
-        response_format: "mp3",
-        ...(typeof speed === "number" ? { speed } : {}),
-      }),
+    const { mp3: audioBuffer, pauses, cutEnd } = await synthesizeSpeech({
+      text: input,
+      lang,
+      speed,
+      beforeRequest: reserveMonthlySpeechRequest,
     })
-
-    if (!ttsRes.ok) {
-      console.error("generateTTS: OpenAI TTS error", await ttsRes.text())
+    if ((pauses.length > 0 || cutEnd) && !allowPauses) {
+      console.error("generateTTS: rejected (unnatural pause or cut end)", audioPath, { pauses, cutEnd })
       return null
     }
-
-    const audioBuffer = Buffer.from(await ttsRes.arrayBuffer())
 
     const supabase = getSupabase()
     const { error: uploadError } = await supabase.storage
